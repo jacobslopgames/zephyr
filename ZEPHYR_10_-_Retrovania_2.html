@@ -1,0 +1,1224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>ZEPHYR 10 - Retrovania 2</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background-color: #090a0f;
+      color: #e0e6ed;
+      font-family: 'Courier New', Courier, monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      overflow: hidden;
+      user-select: none;
+    }
+    h1 {
+      font-size: 24px;
+      letter-spacing: 3px;
+      color: #00f5d4;
+      text-shadow: 0 0 10px rgba(0, 245, 212, 0.6);
+      margin-bottom: 8px;
+    }
+    .canvas-wrapper {
+      position: relative;
+      border: 4px solid #3a445c;
+      box-shadow: 0 0 30px rgba(0, 245, 212, 0.25);
+      background: #111625;
+    }
+    canvas {
+      display: block;
+      image-rendering: pixelated;
+    }
+    .scanlines {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: linear-gradient(
+        rgba(18, 16, 16, 0) 50%,
+        rgba(0, 0, 0, 0.28) 50%
+      );
+      background-size: 100% 4px;
+    }
+    .hud-bar {
+      margin-top: 10px;
+      font-size: 13px;
+      color: #9baec8;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      justify-content: center;
+      max-width: 900px;
+    }
+    .key {
+      background: #1f283d;
+      color: #00f5d4;
+      padding: 2px 6px;
+      border: 1px solid #4a5a7a;
+      border-radius: 3px;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>ZEPHYR 10 - RETROVANIA 2</h1>
+  <div class="canvas-wrapper">
+    <canvas id="game" width="900" height="500"></canvas>
+    <div class="scanlines"></div>
+  </div>
+  <div class="hud-bar">
+    <span><span class="key">←</span> <span class="key">→</span> Move</span>
+    <span><span class="key">↑</span> Jump (x2)</span>
+    <span><span class="key">↓</span> Squish / Slide</span>
+    <span><span class="key">Z</span> Slash &amp; Deflect</span>
+    <span><span class="key">X</span> Plasma Shot</span>
+    <span><span class="key">C</span> Phase Dash</span>
+    <span><span class="key">V</span> Arc Nova</span>
+    <span><span class="key">M</span> Mute</span>
+    <span><span class="key">R</span> Restart</span>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width;
+  const H = canvas.height;
+  const FLOOR_Y = 440;
+  const GRAVITY = 0.58;
+
+  // --- RETRO SYNTH AUDIO ENGINE ---
+  let audioCtx = null;
+  let muted = false;
+  function initAudio() {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  }
+  function sfx(freq, type = 'square', dur = 0.1, vol = 0.08, slide = null) {
+    if (muted) return;
+    initAudio();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    if (slide) osc.frequency.exponentialRampToValueAtTime(slide, audioCtx.currentTime + dur);
+    gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + dur);
+  }
+
+  // --- INPUT STATE ---
+  const keys = {};
+  window.addEventListener('keydown', e => {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+    if (e.repeat) return;
+    keys[e.code] = true;
+
+    if (e.code === 'KeyM') {
+      muted = !muted;
+      return;
+    }
+    if (gameState === 'title' && (e.code === 'Enter' || e.code === 'Space' || e.code === 'KeyZ' || e.code === 'KeyX')) {
+      startGame();
+      return;
+    }
+    if (gameState === 'gameover' && e.code === 'KeyR') {
+      startGame();
+      return;
+    }
+    if (gameState === 'upgrade') {
+      if (e.code === 'Digit1') applyUpgrade(0);
+      if (e.code === 'Digit2') applyUpgrade(1);
+      if (e.code === 'Digit3') applyUpgrade(2);
+      return;
+    }
+    if (gameState === 'playing') {
+      if (e.code === 'ArrowUp') player.jump();
+      if (e.code === 'KeyZ') player.slash();
+      if (e.code === 'KeyX') player.shoot();
+      if (e.code === 'KeyC') player.dash();
+      if (e.code === 'KeyV') player.nova();
+    }
+  });
+  window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+  // --- COLOR THEMES FOR INFINITE SECTORS ---
+  const THEMES = [
+    { name: 'CRYO REACTOR', bg: '#0d1526', grid: '#162440', plat: '#1f355e', trim: '#00f5d4', portal: '#00bbf9' },
+    { name: 'CRIMSON FORGE', bg: '#1c0d14', grid: '#2e1420', plat: '#4a1c2f', trim: '#ff0055', portal: '#ffbe0b' },
+    { name: 'BIO-VAULT X', bg: '#0c1c16', grid: '#142e24', plat: '#1e4737', trim: '#38b000', portal: '#9ef01a' },
+    { name: 'VOID CITADEL', bg: '#150d24', grid: '#23163d', plat: '#382261', trim: '#9b5de5', portal: '#f15bb5' },
+    { name: 'SOLAR SPIRE', bg: '#1f180b', grid: '#332712', plat: '#523e1b', trim: '#ff9f1c', portal: '#00f5d4' }
+  ];
+
+  // --- GAME STATE ---
+  let gameState = 'title'; // 'title', 'playing', 'upgrade', 'gameover'
+  let sector = 1;
+  let score = 0;
+  let kills = 0;
+  let shake = 0;
+  let hitstop = 0;
+  let theme = THEMES[0];
+
+  let platforms = [];
+  let portals = [];
+  let enemies = [];
+  let bullets = [];
+  let enemyBullets = [];
+  let pickups = [];
+  let particles = [];
+  let floatingTexts = [];
+  let upgradeChoices = [];
+  let pendingEntryPortal = 0;
+
+  // --- UPGRADE POOL ---
+  const UPGRADE_POOL = [
+    { id: 'hp', title: 'NANO-REPAIR +2 MAX HP', desc: 'Increases Max HP by 2 and restores full health.' },
+    { id: 'dmg', title: 'PLASMA OVERCLOCK', desc: '+1 Slash & Blaster Damage.' },
+    { id: 'energy', title: 'FUSION CORE', desc: '+30 Max Energy & faster Energy recharge.' },
+    { id: 'multishot', title: 'SPLIT BEAM', desc: 'Blaster fires 2 parallel plasma bolts.' },
+    { id: 'speed', title: 'ZEPHYR SERVOS', desc: '+18% Movement Speed & Dash distance.' },
+    { id: 'vamp', title: 'SIPHON BLADE', desc: 'Melee slash kills restore +1 HP & +15 Energy.' }
+  ];
+
+  // --- PLAYER OBJECT ---
+  const player = {
+    x: 60, y: FLOOR_Y - 44,
+    w: 26, h: 44,
+    normalH: 44, squishH: 20,
+    vx: 0, vy: 0,
+    speed: 4.5,
+    jumpPower: -11.8,
+    jumpsLeft: 2,
+    maxJumps: 2,
+    facing: 1,
+    onGround: false,
+    isSquished: false,
+    hp: 6, maxHp: 6,
+    energy: 100, maxEnergy: 100,
+    energyRegen: 0.22,
+    damageBonus: 0,
+    splitShot: false,
+    siphon: false,
+    invuln: 0,
+    slashTimer: 0,
+    slashCooldown: 0,
+    shootCooldown: 0,
+    dashTimer: 0,
+    dashCooldown: 0,
+    novaTimer: 0,
+
+    reset() {
+      this.x = 70; this.y = FLOOR_Y - 44;
+      this.vx = 0; this.vy = 0;
+      this.h = this.normalH; this.isSquished = false;
+      this.speed = 4.5;
+      this.hp = 6; this.maxHp = 6;
+      this.energy = 100; this.maxEnergy = 100;
+      this.energyRegen = 0.22;
+      this.damageBonus = 0;
+      this.splitShot = false;
+      this.siphon = false;
+      this.invuln = 0;
+      this.slashTimer = 0; this.slashCooldown = 0;
+      this.shootCooldown = 0; this.dashTimer = 0; this.dashCooldown = 0;
+      this.novaTimer = 0;
+    },
+
+    jump() {
+      if (this.jumpsLeft > 0) {
+        if (this.isSquished) this.unsquish(true);
+        this.vy = this.jumpPower * (this.jumpsLeft === this.maxJumps ? 1 : 0.9);
+        this.jumpsLeft--;
+        this.onGround = false;
+        spawnParticles(this.x + this.w / 2, this.y + this.h, '#00f5d4', 7);
+        sfx(320 + (this.maxJumps - this.jumpsLeft) * 110, 'square', 0.11, 0.08, 520);
+      }
+    },
+
+    unsquish(force = false) {
+      const diff = this.normalH - this.squishH;
+      const blocked = platforms.some(p => rectHit(this.x, this.y - diff, this.w, this.normalH, p.x, p.y, p.w, p.h));
+      if (!blocked || force) {
+        this.isSquished = false;
+        this.y -= diff;
+        this.h = this.normalH;
+      }
+    },
+
+    slash() {
+      if (this.slashCooldown > 0) return;
+      this.slashTimer = 11;
+      this.slashCooldown = 18;
+      sfx(190, 'sawtooth', 0.11, 0.09, 80);
+
+      const reach = 54;
+      const hx = this.facing === 1 ? this.x + this.w : this.x - reach;
+      const hy = this.y - 4;
+      const hh = this.h + 8;
+
+      // Deflect enemy bullets
+      for (let i = enemyBullets.length - 1; i >= 0; i--) {
+        const eb = enemyBullets[i];
+        if (rectHit(hx, hy, reach, hh, eb.x - 4, eb.y - 4, eb.w + 8, eb.h + 8)) {
+          bullets.push({
+            x: eb.x, y: eb.y, w: 12, h: 6,
+            vx: this.facing * 12, vy: 0,
+            dmg: 3 + this.damageBonus, color: '#00f5d4'
+          });
+          enemyBullets.splice(i, 1);
+          this.energy = Math.min(this.maxEnergy, this.energy + 15);
+          addText(this.x, this.y - 10, 'DEFLECT!', '#00f5d4');
+          sfx(780, 'triangle', 0.12, 0.1, 1100);
+          shake = 5;
+        }
+      }
+
+      // Hit enemies
+      let hitAny = false;
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const e = enemies[i];
+        if (rectHit(hx, hy, reach, hh, e.x, e.y, e.w, e.h)) {
+          hitAny = true;
+          damageEnemy(i, 2 + this.damageBonus, this.facing * 7, true);
+        }
+      }
+      if (hitAny) {
+        hitstop = 3;
+        shake = 6;
+      }
+    },
+
+    shoot() {
+      if (this.shootCooldown > 0) return;
+      this.shootCooldown = 15;
+      sfx(640, 'square', 0.08, 0.06, 260);
+      const bx = this.facing === 1 ? this.x + this.w : this.x - 12;
+      const by = this.y + this.h / 2 - 3;
+      const dmg = 1 + this.damageBonus;
+
+      if (this.splitShot) {
+        bullets.push({ x: bx, y: by - 5, w: 12, h: 5, vx: this.facing * 10.5, vy: 0, dmg, color: '#ffbe0b' });
+        bullets.push({ x: bx, y: by + 5, w: 12, h: 5, vx: this.facing * 10.5, vy: 0, dmg, color: '#ffbe0b' });
+      } else {
+        bullets.push({ x: bx, y: by, w: 12, h: 6, vx: this.facing * 10.5, vy: 0, dmg, color: '#ffbe0b' });
+      }
+    },
+
+    dash() {
+      if (this.dashCooldown > 0 || this.energy < 25) return;
+      this.energy -= 25;
+      this.dashTimer = 11;
+      this.dashCooldown = 28;
+      this.invuln = Math.max(this.invuln, 15);
+      this.vy = 0;
+      sfx(440, 'sine', 0.14, 0.1, 880);
+      spawnParticles(this.x + this.w / 2, this.y + this.h / 2, '#00bbf9', 14);
+    },
+
+    nova() {
+      if (this.energy < 50) return;
+      this.energy -= 50;
+      this.novaTimer = 16;
+      this.invuln = Math.max(this.invuln, 18);
+      shake = 12;
+      sfx(140, 'sawtooth', 0.3, 0.13, 45);
+
+      const cx = this.x + this.w / 2;
+      const cy = this.y + this.h / 2;
+      const radius = 145;
+
+      // Clear nearby enemy projectiles
+      for (let i = enemyBullets.length - 1; i >= 0; i--) {
+        const eb = enemyBullets[i];
+        if (Math.hypot(eb.x - cx, eb.y - cy) <= radius) {
+          spawnParticles(eb.x, eb.y, '#00f5d4', 5);
+          enemyBullets.splice(i, 1);
+        }
+      }
+
+      // Blast & shatter shields on all nearby enemies
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const e = enemies[i];
+        const ex = e.x + e.w / 2;
+        const ey = e.y + e.h / 2;
+        if (Math.hypot(ex - cx, ey - cy) <= radius) {
+          if (e.shielded) {
+            e.shielded = false;
+            addText(e.x, e.y - 12, 'SHIELD SHATTERED!', '#ffbe0b');
+          }
+          const dir = ex >= cx ? 1 : -1;
+          damageEnemy(i, 3 + this.damageBonus, dir * 10, true);
+        }
+      }
+    },
+
+    update() {
+      if (this.invuln > 0) this.invuln--;
+      if (this.slashTimer > 0) this.slashTimer--;
+      if (this.slashCooldown > 0) this.slashCooldown--;
+      if (this.shootCooldown > 0) this.shootCooldown--;
+      if (this.dashCooldown > 0) this.dashCooldown--;
+      if (this.novaTimer > 0) this.novaTimer--;
+
+      this.energy = Math.min(this.maxEnergy, this.energy + this.energyRegen);
+
+      // Squish handling
+      if (keys['ArrowDown']) {
+        if (!this.isSquished) {
+          this.isSquished = true;
+          this.y += (this.normalH - this.squishH);
+          this.h = this.squishH;
+          sfx(200, 'sine', 0.06, 0.05, 130);
+        }
+      } else if (this.isSquished) {
+        this.unsquish(false);
+      }
+
+      // Movement
+      if (this.dashTimer > 0) {
+        this.dashTimer--;
+        this.vx = this.facing * (this.speed * 2.8);
+        if (this.dashTimer % 2 === 0) {
+          spawnParticles(this.x + this.w / 2, this.y + this.h / 2, '#00f5d4', 2);
+        }
+      } else {
+        if (keys['ArrowLeft']) {
+          this.vx = -this.speed * (this.isSquished ? 0.65 : 1);
+          this.facing = -1;
+        } else if (keys['ArrowRight']) {
+          this.vx = this.speed * (this.isSquished ? 0.65 : 1);
+          this.facing = 1;
+        } else {
+          this.vx = 0;
+        }
+      }
+
+      // Horizontal collision
+      this.x += this.vx;
+      if (this.x < 6) this.x = 6;
+      if (this.x + this.w > W - 6) this.x = W - 6 - this.w;
+
+      for (const p of platforms) {
+        if (rectHit(this.x, this.y, this.w, this.h, p.x, p.y, p.w, p.h)) {
+          if (this.vx > 0) this.x = p.x - this.w;
+          if (this.vx < 0) this.x = p.x + p.w;
+        }
+      }
+
+      // Gravity & Vertical collision
+      if (this.dashTimer <= 0) this.vy += GRAVITY;
+      this.y += this.vy;
+      this.onGround = false;
+
+      for (const p of platforms) {
+        if (rectHit(this.x, this.y, this.w, this.h, p.x, p.y, p.w, p.h)) {
+          if (this.vy > 0) {
+            this.y = p.y - this.h;
+            this.vy = 0;
+            this.onGround = true;
+            this.jumpsLeft = this.maxJumps;
+          } else if (this.vy < 0) {
+            this.y = p.y + p.h;
+            this.vy = 0;
+          }
+        }
+      }
+
+      // Check Portals (3 Entrances/Exits per room)
+      if (enemies.length === 0) {
+        for (const port of portals) {
+          if (port.cooldown > 0) {
+            port.cooldown--;
+            continue;
+          }
+          if (rectHit(this.x, this.y, this.w, this.h, port.x, port.y, port.w, port.h)) {
+            enterNextRoom(port.id);
+            break;
+          }
+        }
+      }
+    },
+
+    draw() {
+      // Nova shockwave visual
+      if (this.novaTimer > 0) {
+        const progress = 1 - this.novaTimer / 16;
+        ctx.save();
+        ctx.strokeStyle = `rgba(0, 245, 212, ${1 - progress})`;
+        ctx.lineWidth = 6 * (1 - progress) + 2;
+        ctx.beginPath();
+        ctx.arc(this.x + this.w / 2, this.y + this.h / 2, 20 + progress * 130, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (this.invuln > 0 && Math.floor(this.invuln / 3) % 2 === 0) return;
+
+      // Zephyr Armor Body
+      ctx.fillStyle = this.dashTimer > 0 ? '#ffffff' : '#00f5d4';
+      ctx.fillRect(this.x, this.y, this.w, this.h);
+
+      // Chest Core
+      ctx.fillStyle = '#0d1526';
+      ctx.fillRect(this.x + 6, this.y + 8, this.w - 12, this.h - 14);
+
+      // Visor
+      ctx.fillStyle = '#ffbe0b';
+      const vx = this.facing === 1 ? this.x + this.w - 11 : this.x + 2;
+      ctx.fillRect(vx, this.y + 5, 9, 5);
+
+      // Scarf / Energy Plume
+      ctx.fillStyle = '#ff0055';
+      const sx = this.facing === 1 ? this.x - 8 : this.x + this.w;
+      const flutter = Math.sin(Date.now() * 0.02) * 3;
+      ctx.fillRect(sx, this.y + 6 + flutter, 8, 5);
+
+      // Slash Blade Arc
+      if (this.slashTimer > 0) {
+        ctx.fillStyle = 'rgba(0, 245, 212, 0.85)';
+        const bx = this.facing === 1 ? this.x + this.w : this.x - 54;
+        ctx.fillRect(bx, this.y - 2, 54, this.h + 4);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(bx + (this.facing === 1 ? 10 : 0), this.y + 6, 44, this.h - 12);
+      }
+    }
+  };
+
+  // --- INFINITE ROOM GENERATOR ---
+  function generateRoom(entryPortalId = 0) {
+    theme = THEMES[(sector - 1) % THEMES.length];
+    bullets = [];
+    enemyBullets = [];
+    pickups = [];
+    platforms = [];
+    enemies = [];
+
+    // Solid Floor & Ceiling
+    platforms.push({ x: 0, y: FLOOR_Y, w: W, h: H - FLOOR_Y });
+    platforms.push({ x: 0, y: 0, w: W, h: 16 });
+
+    // 3 Entrances / Exits per Room:
+    // Portal 0: West Ground Gate | Portal 1: East Ground Gate | Portal 2: High Apex Gate
+    const apexX = 360 + Math.floor(Math.random() * 140);
+    portals = [
+      { id: 0, label: 'WEST GATE', x: 14, y: FLOOR_Y - 68, w: 28, h: 68, cooldown: 0 },
+      { id: 1, label: 'EAST GATE', x: W - 42, y: FLOOR_Y - 68, w: 28, h: 68, cooldown: 0 },
+      { id: 2, label: 'APEX GATE', x: apexX, y: 88, w: 46, h: 52, cooldown: 0 }
+    ];
+
+    // Platform under Apex Gate
+    platforms.push({ x: apexX - 45, y: 140, w: 136, h: 16 });
+
+    // Procedural Layout Archetypes
+    const layoutType = Math.floor(Math.random() * 4);
+    if (layoutType === 0) {
+      // Twin Tiers + Central Squish Tunnel
+      platforms.push({ x: 130, y: 325, w: 170, h: 16 });
+      platforms.push({ x: 600, y: 325, w: 170, h: 16 });
+      platforms.push({ x: 350, y: 295, w: 200, h: 118 }); // Low tunnel (gap = 27px, requires Squish!)
+      platforms.push({ x: 220, y: 215, w: 140, h: 16 });
+      platforms.push({ x: 540, y: 215, w: 140, h: 16 });
+    } else if (layoutType === 1) {
+      // Asymmetrical Stairway & Sniper Perches
+      platforms.push({ x: 110, y: 345, w: 150, h: 16 });
+      platforms.push({ x: 310, y: 275, w: 160, h: 16 });
+      platforms.push({ x: 530, y: 225, w: 180, h: 16 });
+      platforms.push({ x: 660, y: 340, w: 150, h: 16 });
+    } else if (layoutType === 2) {
+      // Dual Squish Bunkers + High Bridge
+      platforms.push({ x: 180, y: 300, w: 150, h: 113 }); // Squish tunnel left
+      platforms.push({ x: 570, y: 300, w: 150, h: 113 }); // Squish tunnel right
+      platforms.push({ x: 350, y: 235, w: 200, h: 16 });
+    } else {
+      // Arena Pillars & Mid Platforms
+      platforms.push({ x: 150, y: 320, w: 140, h: 16 });
+      platforms.push({ x: 375, y: 310, w: 150, h: 16 });
+      platforms.push({ x: 610, y: 320, w: 140, h: 16 });
+      platforms.push({ x: 240, y: 210, w: 130, h: 16 });
+      platforms.push({ x: 530, y: 210, w: 130, h: 16 });
+    }
+
+    // Spawn Player at corresponding Entrance Portal
+    const spawnPort = portals.find(p => p.id === entryPortalId) || portals[0];
+    spawnPort.cooldown = 45; // Prevent immediate re-trigger
+    if (spawnPort.id === 0) {
+      player.x = 54;
+      player.y = FLOOR_Y - player.h;
+      player.facing = 1;
+    } else if (spawnPort.id === 1) {
+      player.x = W - 82;
+      player.y = FLOOR_Y - player.h;
+      player.facing = -1;
+    } else {
+      player.x = spawnPort.x + 10;
+      player.y = 140 - player.h;
+    }
+    player.vx = 0;
+    player.vy = 0;
+
+    // Spawn Scaling Enemies (Sworders, Blockers, Snipers, + Boss every 5 sectors)
+    const isBossSector = sector % 5 === 0;
+    const count = isBossSector ? 3 : Math.min(8, 3 + Math.floor(sector * 0.7));
+    const types = ['sworder', 'blocker', 'sniper'];
+
+    for (let i = 0; i < count; i++) {
+      const type = types[(i + sector) % types.length];
+      let ex = 160 + Math.random() * (W - 320);
+      // Keep safe distance from player spawn
+      if (Math.abs(ex - player.x) < 150) {
+        ex = player.x < W / 2 ? W - 180 : 180;
+      }
+
+      if (type === 'sworder') {
+        enemies.push({
+          type: 'sworder',
+          x: ex, y: FLOOR_Y - 40, w: 28, h: 40,
+          vx: (Math.random() < 0.5 ? -1 : 1) * 2.1,
+          vy: 0,
+          hp: 2 + Math.floor(sector / 3),
+          maxHp: 2 + Math.floor(sector / 3),
+          facing: -1,
+          state: 'patrol',
+          timer: 0,
+          flash: 0,
+          shielded: false
+        });
+      } else if (type === 'blocker') {
+        enemies.push({
+          type: 'blocker',
+          x: ex, y: FLOOR_Y - 46, w: 34, h: 46,
+          vx: (Math.random() < 0.5 ? -1 : 1) * 1.1,
+          vy: 0,
+          hp: 4 + Math.floor(sector / 2),
+          maxHp: 4 + Math.floor(sector / 2),
+          facing: -1,
+          state: 'guard',
+          timer: 0,
+          flash: 0,
+          shielded: true
+        });
+      } else if (type === 'sniper') {
+        // Place snipers on elevated platforms when available
+        const elevated = platforms.filter(p => p.y < FLOOR_Y && p.y > 120 && p.h <= 25);
+        const plat = elevated.length > 0 ? elevated[i % elevated.length] : null;
+        const sx = plat ? plat.x + plat.w / 2 - 14 : ex;
+        const sy = plat ? plat.y - 42 : FLOOR_Y - 42;
+        enemies.push({
+          type: 'sniper',
+          x: sx, y: sy, w: 28, h: 42,
+          vx: 0, vy: 0,
+          hp: 2 + Math.floor(sector / 4),
+          maxHp: 2 + Math.floor(sector / 4),
+          facing: -1,
+          state: 'aiming',
+          timer: 40 + Math.floor(Math.random() * 50),
+          aimY: sy + 14,
+          flash: 0,
+          shielded: false
+        });
+      }
+    }
+
+    if (isBossSector) {
+      enemies.push({
+        type: 'boss',
+        x: W / 2 - 28, y: FLOOR_Y - 68, w: 56, h: 68,
+        vx: -1.8, vy: 0,
+        hp: 16 + sector * 2,
+        maxHp: 16 + sector * 2,
+        facing: -1,
+        state: 'patrol',
+        timer: 60,
+        flash: 0,
+        shielded: true
+      });
+    }
+  }
+
+  function enterNextRoom(exitedPortalId) {
+    // Entering through West exits you on East of next room, East -> West, Apex -> Apex
+    const mapEntry = { 0: 1, 1: 0, 2: 2 };
+    pendingEntryPortal = mapEntry[exitedPortalId] ?? 0;
+    sector++;
+    score += 250;
+    sfx(520, 'triangle', 0.25, 0.1, 880);
+
+    // Every 3 sectors, offer a cybernetic upgrade!
+    if ((sector - 1) % 3 === 0) {
+      const shuffled = [...UPGRADE_POOL].sort(() => Math.random() - 0.5);
+      upgradeChoices = shuffled.slice(0, 3);
+      gameState = 'upgrade';
+    } else {
+      generateRoom(pendingEntryPortal);
+      addText(player.x, player.y - 20, `SECTOR ${sector}`, '#00f5d4');
+    }
+  }
+
+  function applyUpgrade(index) {
+    const up = upgradeChoices[index];
+    if (!up) return;
+    if (up.id === 'hp') {
+      player.maxHp += 2;
+      player.hp = player.maxHp;
+    } else if (up.id === 'dmg') {
+      player.damageBonus += 1;
+    } else if (up.id === 'energy') {
+      player.maxEnergy += 30;
+      player.energy = player.maxEnergy;
+      player.energyRegen += 0.12;
+    } else if (up.id === 'multishot') {
+      player.splitShot = true;
+    } else if (up.id === 'speed') {
+      player.speed *= 1.18;
+    } else if (up.id === 'vamp') {
+      player.siphon = true;
+    }
+    sfx(660, 'square', 0.2, 0.1, 990);
+    gameState = 'playing';
+    generateRoom(pendingEntryPortal);
+    addText(player.x, player.y - 24, up.title, '#ffbe0b');
+  }
+
+  // --- COMBAT & ENTITIES ---
+  function damageEnemy(idx, amount, knockback, isMelee) {
+    const e = enemies[idx];
+    if (!e) return;
+
+    // Blocker / Boss Shield logic: blocks frontal ranged shots, shattered by Melee or Nova
+    if (e.shielded && !isMelee) {
+      const shotFromFront = (e.facing === 1 && knockback < 0) || (e.facing === -1 && knockback > 0);
+      if (shotFromFront) {
+        sfx(900, 'triangle', 0.06, 0.08, 1200);
+        spawnParticles(e.x + (e.facing === 1 ? e.w : 0), e.y + e.h / 2, '#00bbf9', 6);
+        addText(e.x, e.y - 8, 'BLOCKED!', '#00bbf9');
+        return;
+      }
+    }
+
+    if (e.shielded && isMelee) {
+      e.shielded = false;
+      addText(e.x, e.y - 12, 'GUARD BREAK!', '#ffbe0b');
+      sfx(300, 'sawtooth', 0.15, 0.12, 120);
+    }
+
+    e.hp -= amount;
+    e.x += knockback;
+    e.flash = 6;
+    spawnParticles(e.x + e.w / 2, e.y + e.h / 2, '#ffbe0b', 8);
+    sfx(130, 'sawtooth', 0.1, 0.1, 70);
+
+    if (e.hp <= 0) {
+      kills++;
+      score += e.type === 'boss' ? 1000 : 100;
+      spawnParticles(e.x + e.w / 2, e.y + e.h / 2, '#ff0055', 18);
+      if (isMelee && player.siphon) {
+        player.hp = Math.min(player.maxHp, player.hp + 1);
+        player.energy = Math.min(player.maxEnergy, player.energy + 15);
+        addText(player.x, player.y - 18, '+1 HP SIPHON', '#38b000');
+      } else if (Math.random() < 0.35) {
+        pickups.push({
+          x: e.x + e.w / 2 - 7,
+          y: e.y + e.h - 14,
+          w: 14, h: 14,
+          kind: Math.random() < 0.5 ? 'hp' : 'energy'
+        });
+      }
+      enemies.splice(idx, 1);
+      if (enemies.length === 0) {
+        addText(W / 2 - 90, 90, 'ALL GATES UNLOCKED!', '#00f5d4');
+        sfx(580, 'triangle', 0.25, 0.1, 880);
+      }
+    }
+  }
+
+  function hurtPlayer(dmg) {
+    if (player.invuln > 0) return;
+    player.hp -= dmg;
+    player.invuln = 55;
+    player.vy = -5.5;
+    shake = 10;
+    sfx(95, 'sawtooth', 0.25, 0.14, 45);
+    spawnParticles(player.x + player.w / 2, player.y + player.h / 2, '#ff0055', 14);
+    addText(player.x, player.y - 12, `-${dmg} HP`, '#ff0055');
+    if (player.hp <= 0) {
+      gameState = 'gameover';
+    }
+  }
+
+  function updateEnemies() {
+    for (const e of enemies) {
+      if (e.flash > 0) e.flash--;
+      const dx = (player.x + player.w / 2) - (e.x + e.w / 2);
+      const dy = (player.y + player.h / 2) - (e.y + e.h / 2);
+      const dist = Math.hypot(dx, dy);
+
+      if (e.type === 'sworder') {
+        if (e.state === 'patrol') {
+          e.x += e.vx;
+          e.facing = e.vx >= 0 ? 1 : -1;
+          if (e.x < 40 || e.x + e.w > W - 40) e.vx *= -1;
+          if (dist < 190 && Math.abs(dy) < 60) {
+            e.state = 'windup';
+            e.timer = 22;
+            e.facing = dx >= 0 ? 1 : -1;
+          }
+        } else if (e.state === 'windup') {
+          e.timer--;
+          if (e.timer <= 0) {
+            e.state = 'lunge';
+            e.timer = 14;
+            e.vx = e.facing * 7.5;
+            sfx(260, 'sawtooth', 0.1, 0.08, 120);
+          }
+        } else if (e.state === 'lunge') {
+          e.x += e.vx;
+          e.timer--;
+          if (e.timer <= 0) {
+            e.state = 'patrol';
+            e.vx = e.facing * 2.2;
+          }
+        }
+      } else if (e.type === 'blocker') {
+        e.facing = dx >= 0 ? 1 : -1;
+        if (dist > 65) {
+          e.x += e.facing * 1.15;
+        }
+      } else if (e.type === 'sniper') {
+        e.facing = dx >= 0 ? 1 : -1;
+        e.timer--;
+        if (e.timer > 22) {
+          // Track player's current height (can be dodged by squishing at the last moment!)
+          e.aimY = player.y + player.h / 2;
+        } else if (e.timer === 22) {
+          // Lock laser height just before firing
+          sfx(880, 'sine', 0.08, 0.06, 950);
+        } else if (e.timer <= 0) {
+          // Fire high-velocity sniper round
+          enemyBullets.push({
+            x: e.facing === 1 ? e.x + e.w : e.x - 16,
+            y: e.aimY - 2,
+            w: 16, h: 4,
+            vx: e.facing * 12.5,
+            vy: 0,
+            dmg: 1
+          });
+          sfx(520, 'square', 0.12, 0.09, 180);
+          e.timer = Math.max(65, 115 - sector * 3);
+        }
+      } else if (e.type === 'boss') {
+        e.facing = dx >= 0 ? 1 : -1;
+        e.x += e.facing * 1.9;
+        e.timer--;
+        if (e.timer <= 0) {
+          // Burst fire 3 plasma orbs
+          for (let a = -1; a <= 1; a++) {
+            enemyBullets.push({
+              x: e.x + e.w / 2,
+              y: e.y + 24,
+              w: 10, h: 10,
+              vx: e.facing * 6.5,
+              vy: a * 1.8,
+              dmg: 1
+            });
+          }
+          sfx(220, 'sawtooth', 0.15, 0.1, 110);
+          e.timer = 75;
+        }
+      }
+
+      // Keep enemies inside arena bounds
+      if (e.x < 24) e.x = 24;
+      if (e.x + e.w > W - 24) e.x = W - 24 - e.w;
+
+      // Contact damage
+      if (rectHit(player.x, player.y, player.w, player.h, e.x, e.y, e.w, e.h)) {
+        hurtPlayer(1);
+      }
+    }
+  }
+
+  // --- HELPERS ---
+  function rectHit(x1, y1, w1, h1, x2, y2, w2, h2) {
+    return x1 < x2 + w2 && x1 + w1 > x2 && y1 < y2 + h2 && y1 + h1 > y2;
+  }
+
+  function spawnParticles(x, y, color, count = 8) {
+    for (let i = 0; i < count; i++) {
+      particles.push({
+        x, y,
+        vx: (Math.random() - 0.5) * 6.5,
+        vy: (Math.random() - 0.5) * 6.5,
+        life: 18 + Math.random() * 12,
+        color
+      });
+    }
+  }
+
+  function addText(x, y, text, color) {
+    floatingTexts.push({ x, y, text, color, life: 45 });
+  }
+
+  function startGame() {
+    sector = 1;
+    score = 0;
+    kills = 0;
+    player.reset();
+    generateRoom(0);
+    gameState = 'playing';
+  }
+
+  // --- UPDATE LOOP ---
+  function update() {
+    if (shake > 0) shake *= 0.85;
+    if (shake < 0.3) shake = 0;
+
+    if (hitstop > 0) {
+      hitstop--;
+      return;
+    }
+
+    if (gameState !== 'playing') return;
+
+    player.update();
+    updateEnemies();
+
+    // Player bullets
+    for (let i = bullets.length - 1; i >= 0; i--) {
+      const b = bullets[i];
+      b.x += b.vx;
+      b.y += b.vy;
+      if (b.x < 0 || b.x > W || platforms.some(p => rectHit(b.x, b.y, b.w, b.h, p.x, p.y, p.w, p.h))) {
+        spawnParticles(b.x, b.y, b.color, 4);
+        bullets.splice(i, 1);
+        continue;
+      }
+      for (let j = enemies.length - 1; j >= 0; j--) {
+        const e = enemies[j];
+        if (rectHit(b.x, b.y, b.w, b.h, e.x, e.y, e.w, e.h)) {
+          damageEnemy(j, b.dmg, Math.sign(b.vx) * 3, false);
+          bullets.splice(i, 1);
+          break;
+        }
+      }
+    }
+
+    // Enemy bullets
+    for (let i = enemyBullets.length - 1; i >= 0; i--) {
+      const eb = enemyBullets[i];
+      eb.x += eb.vx;
+      eb.y += eb.vy;
+      if (eb.x < 0 || eb.x > W || platforms.some(p => rectHit(eb.x, eb.y, eb.w, eb.h, p.x, p.y, p.w, p.h))) {
+        enemyBullets.splice(i, 1);
+        continue;
+      }
+      if (rectHit(eb.x, eb.y, eb.w, eb.h, player.x, player.y, player.w, player.h)) {
+        hurtPlayer(eb.dmg);
+        enemyBullets.splice(i, 1);
+      }
+    }
+
+    // Pickups
+    for (let i = pickups.length - 1; i >= 0; i--) {
+      const pk = pickups[i];
+      if (rectHit(player.x, player.y, player.w, player.h, pk.x, pk.y, pk.w, pk.h)) {
+        if (pk.kind === 'hp') {
+          player.hp = Math.min(player.maxHp, player.hp + 1);
+          addText(pk.x, pk.y - 8, '+1 HP', '#38b000');
+        } else {
+          player.energy = Math.min(player.maxEnergy, player.energy + 35);
+          addText(pk.x, pk.y - 8, '+35 NRG', '#00bbf9');
+        }
+        sfx(720, 'sine', 0.1, 0.08, 980);
+        pickups.splice(i, 1);
+      }
+    }
+
+    // Particles & Floating text
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.life--;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+    for (let i = floatingTexts.length - 1; i >= 0; i--) {
+      const ft = floatingTexts[i];
+      ft.y -= 0.7;
+      ft.life--;
+      if (ft.life <= 0) floatingTexts.splice(i, 1);
+    }
+  }
+
+  // --- RENDER LOOP ---
+  function draw() {
+    ctx.save();
+    if (shake > 0) {
+      ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+    }
+
+    // Background
+    ctx.fillStyle = theme.bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // Grid
+    ctx.strokeStyle = theme.grid;
+    ctx.lineWidth = 1;
+    for (let x = 0; x < W; x += 45) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+    }
+    for (let y = 0; y < H; y += 45) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    }
+
+    if (gameState === 'title') {
+      drawTitleScreen();
+      ctx.restore();
+      return;
+    }
+
+    // Platforms
+    for (const p of platforms) {
+      ctx.fillStyle = theme.plat;
+      ctx.fillRect(p.x, p.y, p.w, p.h);
+      ctx.fillStyle = theme.trim;
+      ctx.fillRect(p.x, p.y, p.w, 4);
+    }
+
+    // 3 Portals (Entrances/Exits)
+    const unlocked = enemies.length === 0;
+    for (const port of portals) {
+      ctx.fillStyle = unlocked ? theme.portal : '#2a3040';
+      ctx.fillRect(port.x, port.y, port.w, port.h);
+      ctx.strokeStyle = unlocked ? '#ffffff' : '#556078';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(port.x, port.y, port.w, port.h);
+
+      ctx.fillStyle = unlocked ? '#ffffff' : '#7a869e';
+      ctx.font = 'bold 10px Courier New';
+      ctx.textAlign = 'center';
+      ctx.fillText(unlocked ? 'OPEN' : 'LOCK', port.x + port.w / 2, port.y - 6);
+    }
+    ctx.textAlign = 'left';
+
+    // Pickups
+    for (const pk of pickups) {
+      ctx.fillStyle = pk.kind === 'hp' ? '#38b000' : '#00bbf9';
+      ctx.fillRect(pk.x, pk.y, pk.w, pk.h);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 11px Courier New';
+      ctx.fillText(pk.kind === 'hp' ? '+' : 'E', pk.x + 3, pk.y + 11);
+    }
+
+    // Enemies
+    for (const e of enemies) {
+      // Sniper laser sight
+      if (e.type === 'sniper' && e.timer < 55) {
+        ctx.strokeStyle = e.timer <= 22 ? 'rgba(255, 0, 85, 0.9)' : 'rgba(255, 190, 11, 0.45)';
+        ctx.lineWidth = e.timer <= 22 ? 2.5 : 1;
+        ctx.beginPath();
+        const startX = e.facing === 1 ? e.x + e.w : e.x;
+        ctx.moveTo(startX, e.aimY);
+        ctx.lineTo(e.facing === 1 ? W : 0, e.aimY);
+        ctx.stroke();
+      }
+
+      // Body color
+      if (e.flash > 0) {
+        ctx.fillStyle = '#ffffff';
+      } else if (e.type === 'sworder') {
+        ctx.fillStyle = e.state === 'windup' ? '#ffbe0b' : '#ff0055';
+      } else if (e.type === 'blocker') {
+        ctx.fillStyle = '#5e60ce';
+      } else if (e.type === 'sniper') {
+        ctx.fillStyle = '#f15bb5';
+      } else {
+        ctx.fillStyle = '#9b5de5';
+      }
+      ctx.fillRect(e.x, e.y, e.w, e.h);
+
+      // Eyes
+      ctx.fillStyle = '#ffbe0b';
+      const eyeX = e.facing === 1 ? e.x + e.w - 11 : e.x + 3;
+      ctx.fillRect(eyeX, e.y + 8, 8, 5);
+
+      // Sworder Blade
+      if (e.type === 'sworder') {
+        ctx.fillStyle = '#e0e6ed';
+        const bx = e.facing === 1 ? e.x + e.w : e.x - 16;
+        ctx.fillRect(bx, e.y + 18, 16, 4);
+      }
+
+      // Blocker / Boss Energy Shield
+      if (e.shielded) {
+        ctx.fillStyle = '#00bbf9';
+        const sx = e.facing === 1 ? e.x + e.w + 2 : e.x - 7;
+        ctx.fillRect(sx, e.y + 2, 5, e.h - 4);
+      }
+
+      // Enemy HP mini bar
+      if (e.hp < e.maxHp) {
+        ctx.fillStyle = '#222';
+        ctx.fillRect(e.x, e.y - 8, e.w, 4);
+        ctx.fillStyle = '#ff0055';
+        ctx.fillRect(e.x, e.y - 8, e.w * (e.hp / e.maxHp), 4);
+      }
+    }
+
+    // Bullets
+    for (const b of bullets) {
+      ctx.fillStyle = b.color;
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+    }
+    for (const eb of enemyBullets) {
+      ctx.fillStyle = '#ff0055';
+      ctx.fillRect(eb.x, eb.y, eb.w, eb.h);
+    }
+
+    // Player
+    player.draw();
+
+    // Particles
+    for (const p of particles) {
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x, p.y, 4, 4);
+    }
+
+    // Floating Text
+    ctx.font = 'bold 13px Courier New';
+    for (const ft of floatingTexts) {
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, ft.x, ft.y);
+    }
+
+    // --- HUD OVERLAY ---
+    drawHUD();
+
+    if (gameState === 'upgrade') drawUpgradeScreen();
+    if (gameState === 'gameover') drawGameOverScreen();
+
+    ctx.restore();
+  }
+
+  function drawHUD() {
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 15px Courier New';
+    ctx.fillText(`SECTOR ${sector}: ${theme.name}`, 18, 36);
+
+    ctx.font = '13px Courier New';
+    ctx.fillStyle = '#9baec8';
+    ctx.fillText(`SCORE: ${score}  |  HOSTILES: ${enemies.length}`, 18, 56);
+
+    // HP Blocks
+    ctx.fillStyle = '#fff';
+    ctx.fillText('HP', 18, 78);
+    for (let i = 0; i < player.maxHp; i++) {
+      ctx.fillStyle = i < player.hp ? '#ff0055' : '#2a3040';
+      ctx.fillRect(45 + i * 18, 67, 14, 12);
+    }
+
+    // Energy Bar
+    ctx.fillStyle = '#fff';
+    ctx.fillText('NRG', 18, 98);
+    ctx.fillStyle = '#2a3040';
+    ctx.fillRect(45, 87, 140, 11);
+    ctx.fillStyle = '#00bbf9';
+    ctx.fillRect(45, 87, 140 * (player.energy / player.maxEnergy), 11);
+  }
+
+  function drawTitleScreen() {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#00f5d4';
+    ctx.font = 'bold 42px Courier New';
+    ctx.fillText('ZEPHYR 10', W / 2, 145);
+
+    ctx.fillStyle = '#ff0055';
+    ctx.font = 'bold 26px Courier New';
+    ctx.fillText('RETROVANIA 2', W / 2, 182);
+
+    ctx.fillStyle = '#e0e6ed';
+    ctx.font = '15px Courier New';
+    ctx.fillText('Infinite Procedural Action-Platformer', W / 2, 225);
+    ctx.fillText('Clear all hostiles to unlock 3 Dimensional Gates per sector.', W / 2, 250);
+    ctx.fillText('Squish [↓] beneath sniper lasers & low tunnels. Slice [Z] to break shields.', W / 2, 275);
+
+    if (Math.floor(Date.now() / 450) % 2 === 0) {
+      ctx.fillStyle = '#ffbe0b';
+      ctx.font = 'bold 20px Courier New';
+      ctx.fillText('PRESS [ENTER] OR [Z] TO DEPLOY', W / 2, 345);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  function drawUpgradeScreen() {
+    ctx.fillStyle = 'rgba(9, 10, 15, 0.86)';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#00f5d4';
+    ctx.font = 'bold 28px Courier New';
+    ctx.fillText('CYBERNETIC UPGRADE TERMINAL', W / 2, 100);
+
+    ctx.fillStyle = '#9baec8';
+    ctx.font = '15px Courier New';
+    ctx.fillText('Press [1], [2], or [3] to install module', W / 2, 130);
+
+    upgradeChoices.forEach((up, idx) => {
+      const boxY = 160 + idx * 90;
+      ctx.fillStyle = '#162440';
+      ctx.fillRect(150, boxY, 600, 72);
+      ctx.strokeStyle = '#00f5d4';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(150, boxY, 600, 72);
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffbe0b';
+      ctx.font = 'bold 17px Courier New';
+      ctx.fillText(`[${idx + 1}] ${up.title}`, 175, boxY + 28);
+
+      ctx.fillStyle = '#e0e6ed';
+      ctx.font = '14px Courier New';
+      ctx.fillText(up.desc, 175, boxY + 52);
+    });
+    ctx.textAlign = 'left';
+  }
+
+  function drawGameOverScreen() {
+    ctx.fillStyle = 'rgba(9, 10, 15, 0.84)';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ff0055';
+    ctx.font = 'bold 42px Courier New';
+    ctx.fillText('SIGNAL LOST', W / 2, 185);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '18px Courier New';
+    ctx.fillText(`ZEPHYR 10 - RETROVANIA 2`, W / 2, 225);
+    ctx.fillText(`SECTOR REACHED: ${sector}   |   KILLS: ${kills}   |   SCORE: ${score}`, W / 2, 260);
+
+    ctx.fillStyle = '#00f5d4';
+    ctx.font = 'bold 18px Courier New';
+    ctx.fillText('Press [R] to Reinitialize Run', W / 2, 320);
+    ctx.textAlign = 'left';
+  }
+
+  function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  loop();
+})();
+</script>
+</body>
+</html>

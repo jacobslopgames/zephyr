@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZEPHYR - Preworld Order</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+  }
+  body {
+    background-color: #050508;
+    color: #e0e6ed;
+    font-family: 'Courier New', Courier, monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    overflow: hidden;
+  }
+  #game-wrapper {
+    position: relative;
+    width: 960px;
+    height: 540px;
+    border: 3px solid #2a3b4c;
+    box-shadow: 0 0 30px rgba(0, 229, 255, 0.2);
+    background: #0a0c14;
+    overflow: hidden;
+  }
+  svg#world {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  #hud {
+    position: absolute;
+    top: 12px;
+    left: 16px;
+    right: 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    pointer-events: none;
+    z-index: 10;
+    text-shadow: 1px 1px 2px #000;
+  }
+  .hud-box {
+    background: rgba(10, 15, 25, 0.85);
+    border: 1px solid #3a506b;
+    padding: 6px 12px;
+    border-radius: 4px;
+    font-size: 14px;
+    font-weight: bold;
+  }
+  #hp-bar-wrap {
+    width: 160px;
+    height: 14px;
+    background: #220a0a;
+    border: 1px solid #ff4d4d;
+    display: inline-block;
+    vertical-align: middle;
+    margin-left: 8px;
+  }
+  #hp-bar {
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(90deg, #ff1e56, #ffac41);
+    transition: width 0.15s ease-out;
+  }
+  #fade-overlay {
+    position: absolute;
+    inset: 0;
+    background: #000000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 50;
+    pointer-events: none;
+    transition: opacity 1.5s ease-in-out;
+  }
+  #intro-text {
+    font-size: 42px;
+    letter-spacing: 6px;
+    color: #00f0ff;
+    text-shadow: 0 0 15px rgba(0, 240, 255, 0.7);
+    margin-bottom: 12px;
+    text-align: center;
+  }
+  #intro-sub {
+    font-size: 18px;
+    color: #8b9bb4;
+    letter-spacing: 2px;
+  }
+  #controls-hint {
+    margin-top: 10px;
+    font-size: 13px;
+    color: #7f8fa6;
+    text-align: center;
+  }
+  span.key {
+    background: #1e272e;
+    border: 1px solid #485460;
+    padding: 2px 6px;
+    border-radius: 3px;
+    color: #00d2d3;
+  }
+</style>
+</head>
+<body>
+
+<div id="game-wrapper">
+  <div id="hud">
+    <div class="hud-box">
+      SUIT INTEGRITY
+      <div id="hp-bar-wrap"><div id="hp-bar"></div></div>
+    </div>
+    <div class="hud-box" id="room-label">SECTOR 01 / 15 — CRASH SITE</div>
+    <div class="hud-box" id="status-label">OBJECTIVE: REACH SECTOR 15</div>
+  </div>
+
+  <div id="fade-overlay">
+    <div id="intro-text">AROUND 2020</div>
+    <div id="intro-sub">PLANET ZEPHYR — PREWORLD ORDER</div>
+  </div>
+
+  <svg id="world" viewBox="0 0 960 540" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <!-- Realistic Gradients & Lighting Filters -->
+      <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#070514"/>
+        <stop offset="50%" stop-color="#190e36"/>
+        <stop offset="100%" stop-color="#2e1437"/>
+      </linearGradient>
+      <radialGradient id="planetGlow" cx="75%" cy="22%" r="25%">
+        <stop offset="0%" stop-color="#ff6b6b" stop-opacity="0.9"/>
+        <stop offset="45%" stop-color="#5f27cd" stop-opacity="0.5"/>
+        <stop offset="100%" stop-color="#190e36" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="rockGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#3c2a4d"/>
+        <stop offset="25%" stop-color="#261933"/>
+        <stop offset="100%" stop-color="#120b1a"/>
+      </linearGradient>
+      <linearGradient id="metalGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#dfe6e9"/>
+        <stop offset="50%" stop-color="#b2bec3"/>
+        <stop offset="100%" stop-color="#636e72"/>
+      </linearGradient>
+      <linearGradient id="visorGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#ffeaa7"/>
+        <stop offset="40%" stop-color="#fdcb6e"/>
+        <stop offset="100%" stop-color="#e17055"/>
+      </linearGradient>
+      <linearGradient id="bossGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#6c5ce7"/>
+        <stop offset="50%" stop-color="#2d3436"/>
+        <stop offset="100%" stop-color="#00cec9"/>
+      </linearGradient>
+      <linearGradient id="fuelGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#00ff88"/>
+        <stop offset="100%" stop-color="#009944"/>
+      </linearGradient>
+      <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+        <feGaussianBlur stdDeviation="3" result="blur"/>
+        <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+      </filter>
+    </defs>
+
+    <!-- Background Layer -->
+    <g id="layer-bg">
+      <rect width="960" height="540" fill="url(#skyGrad)"/>
+      <circle cx="720" cy="120" r="140" fill="url(#planetGlow)"/>
+      <circle cx="720" cy="120" r="55" fill="#341f97" opacity="0.85"/>
+      <ellipse cx="720" cy="120" rx="95" ry="14" fill="none" stroke="#ff9ff3" stroke-width="3" opacity="0.5" transform="rotate(-18 720 120)"/>
+      <g id="stars"></g>
+      <g id="bg-structures"></g>
+    </g>
+
+    <!-- Level Geometry Layer -->
+    <g id="layer-platforms"></g>
+
+    <!-- Rocket & Props Layer (Room 15 / Cutscene) -->
+    <g id="layer-props"></g>
+
+    <!-- Enemies Layer -->
+    <g id="layer-enemies"></g>
+
+    <!-- Projectiles & Particles Layer -->
+    <g id="layer-fx"></g>
+
+    <!-- Player Astronaut Layer -->
+    <g id="layer-player"></g>
+  </svg>
+</div>
+
+<div id="controls-hint">
+  <span class="key">A / D</span> or <span class="key">&larr; / &rarr;</span> Move &nbsp;|&nbsp;
+  <span class="key">W</span> / <span class="key">SPACE</span> Jump (Double Jump Enabled) &nbsp;|&nbsp;
+  <span class="key">J</span> / <span class="key">Z</span> / <span class="key">CLICK</span> Plasma Blaster &nbsp;|&nbsp;
+  <span class="key">R</span> Restart if Downed
+</div>
+
+<script>
+(() => {
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const world = document.getElementById("world");
+  const layerStars = document.getElementById("stars");
+  const layerBgStructures = document.getElementById("bg-structures");
+  const layerPlatforms = document.getElementById("layer-platforms");
+  const layerProps = document.getElementById("layer-props");
+  const layerEnemies = document.getElementById("layer-enemies");
+  const layerFx = document.getElementById("layer-fx");
+  const layerPlayer = document.getElementById("layer-player");
+
+  const hpBar = document.getElementById("hp-bar");
+  const roomLabel = document.getElementById("room-label");
+  const statusLabel = document.getElementById("status-label");
+  const fadeOverlay = document.getElementById("fade-overlay");
+  const introText = document.getElementById("intro-text");
+  const introSub = document.getElementById("intro-sub");
+
+  function el(tag, attrs = {}, parent = null) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      node.setAttribute(k, v);
+    }
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+
+  // Generate parallax stars
+  for (let i = 0; i < 65; i++) {
+    el("circle", {
+      cx: Math.random() * 960,
+      cy: Math.random() * 360,
+      r: (Math.random() * 1.6 + 0.4).toFixed(2),
+      fill: i % 5 === 0 ? "#00f0ff" : "#ffffff",
+      opacity: (Math.random() * 0.7 + 0.2).toFixed(2)
+    }, layerStars);
+  }
+
+  // Game State
+  const state = {
+    mode: "INTRO", // INTRO, PLAY, CUTSCENE, END, DEAD
+    room: 1,
+    maxRooms: 15,
+    time: 0,
+    cutsceneTimer: 0,
+    cutsceneStage: 0,
+    keys: {},
+    bullets: [],
+    enemyBullets: [],
+    particles: [],
+    enemies: [],
+    platforms: [],
+    doorOpen: false
+  };
+
+  // Player Object
+  const player = {
+    x: 90,
+    y: 380,
+    w: 32,
+    h: 52,
+    vx: 0,
+    vy: 0,
+    speed: 4.4,
+    jumpPower: -11.5,
+    jumps: 0,
+    maxJumps: 2,
+    grounded: false,
+    facing: 1,
+    hp: 100,
+    maxHp: 100,
+    invuln: 0,
+    shootCooldown: 0,
+    animFrame: 0,
+    hasBucket: false,
+    bucketFull: false
+  };
+
+  // Build Astronaut Sprite SVG
+  const playerGroup = el("g", { id: "astronaut" }, layerPlayer);
+  // Backpack
+  const astroPack = el("rect", { x: -16, y: 10, width: 10, height: 26, rx: 3, fill: "#636e72", stroke: "#2d3436", "stroke-width": 1.5 }, playerGroup);
+  // Left Leg
+  const astroLegL = el("rect", { x: -8, y: 34, width: 7, height: 16, rx: 2, fill: "#b2bec3", stroke: "#2d3436", "stroke-width": 1.5 }, playerGroup);
+  // Right Leg
+  const astroLegR = el("rect", { x: 2, y: 34, width: 7, height: 16, rx: 2, fill: "#dfe6e9", stroke: "#2d3436", "stroke-width": 1.5 }, playerGroup);
+  // Torso
+  const astroTorso = el("rect", { x: -10, y: 12, width: 20, height: 24, rx: 5, fill: "url(#metalGrad)", stroke: "#2d3436", "stroke-width": 1.5 }, playerGroup);
+  // Chest Reactor
+  el("circle", { cx: 0, cy: 22, r: 3.5, fill: "#00f0ff", filter: "url(#glow)" }, playerGroup);
+  // Helmet
+  el("circle", { cx: 0, cy: 4, r: 12, fill: "#dfe6e9", stroke: "#2d3436", "stroke-width": 1.5 }, playerGroup);
+  // Visor
+  el("rect", { x: -2, y: -3, width: 13, height: 11, rx: 5, fill: "url(#visorGrad)", stroke: "#2d3436", "stroke-width": 1 }, playerGroup);
+  // Arm & Plasma Rifle
+  const astroArm = el("g", {}, playerGroup);
+  el("rect", { x: -2, y: 15, width: 16, height: 6, rx: 3, fill: "#dfe6e9", stroke: "#2d3436", "stroke-width": 1.2 }, astroArm);
+  el("rect", { x: 10, y: 13, width: 14, height: 7, rx: 1.5, fill: "#2d3436" }, astroArm);
+  el("rect", { x: 20, y: 14.5, width: 6, height: 4, fill: "#00f0ff", filter: "url(#glow)" }, astroArm);
+  // Bucket prop held during cutscene
+  const heldBucket = el("g", { visibility: "hidden", transform: "translate(16, 22)" }, playerGroup);
+  el("polygon", { points: "-6,0 6,0 5,12 -5,12", fill: "#b2bec3", stroke: "#2d3436", "stroke-width": 1.5 }, heldBucket);
+  const bucketLiquid = el("polygon", { points: "-5,3 5,3 4.5,11 -4.5,11", fill: "url(#fuelGrad)", visibility: "hidden" }, heldBucket);
+
+  // Room Definitions (1 to 15)
+  const sectorNames = [
+    "CRASH SITE", "OBSIDIAN RIDGE", "SPORE CAVERN", "ACID BASIN", "BASALT SPIRE",
+    "XENO ARCHIVE", "CRYSTAL HOLLOW", "MAGMA VENT", "GRAVITY WELL", "VOID TRENCH",
+    "MONOLITH GATE", "BIO-REACTOR", "STARFORGE RUINS", "APEX APPROACH", "LAUNCH PAD — OVERLORD"
+  ];
+
+  function createEnemy(type, x, y) {
+    const g = el("g", {}, layerEnemies);
+    let hp = 30, w = 36, h = 36, speed = 1.6;
+
+    if (type === "crawler") {
+      hp = 35; w = 42; h = 28; speed = 2.1;
+      el("ellipse", { cx: 0, cy: 0, rx: 20, ry: 12, fill: "#e84393", stroke: "#2d3436", "stroke-width": 2 }, g);
+      el("circle", { cx: -8, cy: -3, r: 3.5, fill: "#ffeaa7", filter: "url(#glow)" }, g);
+      el("circle", { cx: 6, cy: -3, r: 3.5, fill: "#ffeaa7", filter: "url(#glow)" }, g);
+      el("path", { d: "M-16,8 L-22,16 M-6,10 L-8,18 M6,10 L8,18 M16,8 L22,16", stroke: "#fd79a8", "stroke-width": 3, "stroke-linecap": "round" }, g);
+    } else if (type === "flyer") {
+      hp = 30; w = 38; h = 34; speed = 2.4;
+      const wingL = el("path", { d: "M-6,0 Q-26,-20 -22,6 Z", fill: "#00cec9", opacity: "0.8" }, g);
+      const wingR = el("path", { d: "M6,0 Q26,-20 22,6 Z", fill: "#00cec9", opacity: "0.8" }, g);
+      el("polygon", { points: "0,-15 12,5 0,16 -12,5", fill: "#6c5ce7", stroke: "#2d3436", "stroke-width": 2 }, g);
+      el("circle", { cx: 0, cy: 0, r: 5, fill: "#ff7675", filter: "url(#glow)" }, g);
+      g.wingL = wingL; g.wingR = wingR;
+    } else if (type === "golem") {
+      hp = 75; w = 48; h = 64; speed = 1.1;
+      el("rect", { x: -20, y: -30, width: 40, height: 56, rx: 8, fill: "#d63031", stroke: "#2d3436", "stroke-width": 2.5 }, g);
+      el("polygon", { points: "-16,-30 -8,-42 0,-30 8,-42 16,-30", fill: "#ff7675" }, g);
+      el("rect", { x: -12, y: -16, width: 24, height: 8, rx: 2, fill: "#ffeaa7", filter: "url(#glow)" }, g);
+    } else if (type === "boss") {
+      hp = 320; w = 110; h = 130; speed = 1.5;
+      // Leviathan Overlord
+      el("ellipse", { cx: 0, cy: 0, rx: 52, ry: 62, fill: "url(#bossGrad)", stroke: "#00f0ff", "stroke-width": 3 }, g);
+      // Glowing Fuel Core
+      el("circle", { cx: 0, cy: 12, r: 22, fill: "url(#fuelGrad)", filter: "url(#glow)" }, g);
+      // Crown & Eyes
+      el("polygon", { points: "-42,-40 -25,-72 -5,-48 15,-72 38,-40", fill: "#ff0055", stroke: "#2d3436", "stroke-width": 2 }, g);
+      el("circle", { cx: -20, cy: -22, r: 7, fill: "#ffeaa7", filter: "url(#glow)" }, g);
+      el("circle", { cx: 20, cy: -22, r: 7, fill: "#ffeaa7", filter: "url(#glow)" }, g);
+      // Tentacles
+      el("path", { d: "M-40,45 Q-65,65 -45,75 M40,45 Q65,65 45,75 M-15,58 Q-20,80 -5,82 M15,58 Q20,80 5,82", stroke: "#00cec9", "stroke-width": 6, fill: "none", "stroke-linecap": "round" }, g);
+    }
+
+    return {
+      type, x, y, w, h, hp, maxHp: hp, speed,
+      vx: speed, vy: 0,
+      baseY: y,
+      shootTimer: 90 + Math.random() * 60,
+      el: g,
+      dead: false
+    };
+  }
+
+  let doorEl = null;
+  let rocketEl = null;
+  let rocketFlameEl = null;
+  let bossCorpseEl = null;
+
+  function loadRoom(num) {
+    state.room = num;
+    state.bullets = [];
+    state.enemyBullets = [];
+    state.enemies = [];
+    state.platforms = [];
+    layerPlatforms.innerHTML = "";
+    layerEnemies.innerHTML = "";
+    layerProps.innerHTML = "";
+    layerFx.innerHTML = "";
+    layerBgStructures.innerHTML = "";
+
+    roomLabel.textContent = `SECTOR ${String(num).padStart(2, "0")} / 15 — ${sectorNames[num - 1]}`;
+
+    // Background alien monoliths seeded by room number
+    for (let i = 0; i < 4; i++) {
+      const mx = ((num * 173 + i * 240) % 860) + 40;
+      const mh = 120 + ((num * 37 + i * 53) % 180);
+      el("polygon", {
+        points: `${mx},480 ${mx + 35},${480 - mh} ${mx + 70},480`,
+        fill: "#160d26",
+        opacity: "0.75"
+      }, layerBgStructures);
+    }
+
+    // Floor & Ceiling
+    addPlatform(0, 480, 960, 60);
+    addPlatform(0, 0, 960, 24);
+    // Left wall
+    addPlatform(0, 0, 24, 540);
+
+    if (num < 15) {
+      // Right wall with exit gate
+      addPlatform(936, 0, 24, 360);
+      doorEl = el("rect", { x: 936, y: 360, width: 24, height: 120, fill: "#ff0055", filter: "url(#glow)" }, layerPlatforms);
+
+      // Procedural Metroid-style platforms
+      const layout = num % 4;
+      if (layout === 1) {
+        addPlatform(180, 370, 180, 22);
+        addPlatform(440, 280, 180, 22);
+        addPlatform(690, 360, 160, 22);
+      } else if (layout === 2) {
+        addPlatform(140, 390, 140, 22);
+        addPlatform(340, 310, 140, 22);
+        addPlatform(540, 230, 140, 22);
+        addPlatform(730, 320, 140, 22);
+      } else if (layout === 3) {
+        addPlatform(220, 350, 520, 24);
+        addPlatform(360, 230, 240, 22);
+      } else {
+        addPlatform(150, 340, 160, 22);
+        addPlatform(400, 390, 160, 22);
+        addPlatform(650, 320, 160, 22);
+        addPlatform(400, 210, 160, 22);
+      }
+
+      // Spawn varied monsters scaling with room depth
+      const count = Math.min(2 + Math.floor(num / 3), 5);
+      for (let i = 0; i < count; i++) {
+        const ex = 300 + i * 130;
+        const r = (num + i) % 3;
+        if (r === 0) state.enemies.push(createEnemy("crawler", ex, 452));
+        else if (r === 1) state.enemies.push(createEnemy("flyer", ex, 220 + (i % 2) * 80));
+        else state.enemies.push(createEnemy("golem", ex, 446));
+      }
+      statusLabel.textContent = "ELIMINATE HOSTILES TO UNLOCK GATE";
+      statusLabel.style.color = "#ff7675";
+    } else {
+      // Room 15: Final Boss Arena + Escape Rocket
+      addPlatform(936, 0, 24, 540);
+      addPlatform(140, 350, 160, 20);
+      addPlatform(640, 350, 160, 20);
+
+      // Build Escape Rocket on the right side
+      rocketEl = el("g", { transform: "translate(830, 340)" }, layerProps);
+      rocketFlameEl = el("polygon", { points: "-18,140 0,195 18,140", fill: "#ff9f43", filter: "url(#glow)", visibility: "hidden" }, rocketEl);
+      // Fins
+      el("polygon", { points: "-28,100 -48,140 -20,135", fill: "#d63031", stroke: "#2d3436", "stroke-width": 2 }, rocketEl);
+      el("polygon", { points: "28,100 48,140 20,135", fill: "#d63031", stroke: "#2d3436", "stroke-width": 2 }, rocketEl);
+      // Fuselage
+      el("path", { d: "M-28,135 L-28,45 Q0,-25 28,45 L28,135 Z", fill: "url(#metalGrad)", stroke: "#2d3436", "stroke-width": 2 }, rocketEl);
+      // Nose cone
+      el("path", { d: "M-17,22 Q0,-22 17,22 Z", fill: "#d63031" }, rocketEl);
+      // Window
+      el("circle", { cx: 0, cy: 55, r: 12, fill: "#00f0ff", stroke: "#2d3436", "stroke-width": 2 }, rocketEl);
+      // Fuel Tank Gauge on Rocket
+      el("rect", { x: -10, y: 85, width: 20, height: 32, rx: 3, fill: "#1e272e", stroke: "#636e72", "stroke-width": 1.5 }, rocketEl);
+      const rocketFuelBar = el("rect", { id: "rocket-fuel", x: -8, y: 115, width: 16, height: 0, fill: "url(#fuelGrad)" }, rocketEl);
+      rocketEl.fuelBar = rocketFuelBar;
+
+      // Spawn Final Boss
+      state.enemies.push(createEnemy("boss", 520, 390));
+      statusLabel.textContent = "BOSS: ZEPHYR OVERLORD — HARVEST ITS FUEL!";
+      statusLabel.style.color = "#00f0ff";
+    }
+  }
+
+  function addPlatform(x, y, w, h) {
+    state.platforms.push({ x, y, w, h });
+    el("rect", { x, y, width: w, height: h, fill: "url(#rockGrad)", stroke: "#574b90", "stroke-width": 1.5 }, layerPlatforms);
+  }
+
+  function spawnParticles(x, y, color, count = 10) {
+    for (let i = 0; i < count; i++) {
+      const pEl = el("circle", { cx: x, cy: y, r: Math.random() * 3.5 + 1.5, fill: color }, layerFx);
+      state.particles.push({
+        x, y,
+        vx: (Math.random() - 0.5) * 7,
+        vy: (Math.random() - 0.5) * 7,
+        life: 25 + Math.random() * 15,
+        el: pEl
+      });
+    }
+  }
+
+  function shootPlayer() {
+    if (player.shootCooldown > 0 || state.mode !== "PLAY") return;
+    player.shootCooldown = 14;
+    const bx = player.x + player.facing * 24;
+    const by = player.y + 17;
+    const bEl = el("rect", { x: bx - 8, y: by - 3, width: 16, height: 6, rx: 3, fill: "#00f0ff", filter: "url(#glow)" }, layerFx);
+    state.bullets.push({ x: bx, y: by, vx: player.facing * 11, el: bEl });
+  }
+
+  function damagePlayer(amount) {
+    if (player.invuln > 0 || state.mode !== "PLAY") return;
+    player.hp = Math.max(0, player.hp - amount);
+    player.invuln = 45;
+    hpBar.style.width = `${(player.hp / player.maxHp) * 100}%`;
+    spawnParticles(player.x, player.y + 24, "#ff4d4d", 12);
+    if (player.hp <= 0) {
+      state.mode = "DEAD";
+      introText.textContent = "SUIT BREACHED";
+      introSub.textContent = "PRESS [R] TO REINITIALIZE CLONE";
+      fadeOverlay.style.opacity = "0.9";
+    }
+  }
+
+  function rectIntersect(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function startEndCutscene(bossX, bossY) {
+    state.mode = "CUTSCENE";
+    state.cutsceneStage = 0;
+    state.cutsceneTimer = 0;
+    statusLabel.textContent = "HARVESTING BIO-FUEL...";
+    statusLabel.style.color = "#00ff88";
+
+    // Create defeated boss fuel pool at boss position
+    bossCorpseEl = el("g", { transform: `translate(${bossX}, 465)` }, layerProps);
+    el("ellipse", { cx: 0, cy: 0, rx: 55, ry: 14, fill: "#2d3436", stroke: "#6c5ce7", "stroke-width": 2 }, bossCorpseEl);
+    el("ellipse", { cx: 0, cy: 0, rx: 36, ry: 8, fill: "url(#fuelGrad)", filter: "url(#glow)" }, bossCorpseEl);
+
+    player.hasBucket = true;
+    heldBucket.setAttribute("visibility", "visible");
+    state.targetX = bossX - 35;
+  }
+
+  function updateCutscene() {
+    state.cutsceneTimer++;
+    const stepSpeed = 3.2;
+
+    if (state.cutsceneStage === 0) {
+      // Walk to defeated boss
+      const dx = state.targetX - player.x;
+      if (Math.abs(dx) > 5) {
+        player.facing = Math.sign(dx);
+        player.x += player.facing * stepSpeed;
+        player.animFrame += 0.25;
+      } else {
+        state.cutsceneStage = 1;
+        state.cutsceneTimer = 0;
+      }
+    } else if (state.cutsceneStage === 1) {
+      // Sap fuel into the bucket
+      statusLabel.textContent = "SAPPING ALIEN FUEL INTO BUCKET...";
+      if (state.cutsceneTimer % 6 === 0) {
+        spawnParticles(player.x + 22, 462, "#00ff88", 4);
+      }
+      if (state.cutsceneTimer > 65) {
+        player.bucketFull = true;
+        bucketLiquid.setAttribute("visibility", "visible");
+        state.cutsceneStage = 2;
+        state.targetX = 785; // Rocket fuel port
+      }
+    } else if (state.cutsceneStage === 2) {
+      // Walk to rocket
+      statusLabel.textContent = "TRANSPORTING FUEL TO ROCKET...";
+      const dx = state.targetX - player.x;
+      if (Math.abs(dx) > 5) {
+        player.facing = Math.sign(dx);
+        player.x += player.facing * stepSpeed;
+        player.animFrame += 0.25;
+      } else {
+        state.cutsceneStage = 3;
+        state.cutsceneTimer = 0;
+      }
+    } else if (state.cutsceneStage === 3) {
+      // Pour fuel into rocket
+      statusLabel.textContent = "REFUELING ESCAPE CRAFT...";
+      heldBucket.setAttribute("transform", "translate(18, 16) rotate(55)");
+      if (state.cutsceneTimer % 5 === 0) {
+        spawnParticles(805, 445, "#00ff88", 4);
+      }
+      const fillRatio = Math.min(1, state.cutsceneTimer / 75);
+      const h = 28 * fillRatio;
+      rocketEl.fuelBar.setAttribute("y", 115 - h);
+      rocketEl.fuelBar.setAttribute("height", h);
+
+      if (state.cutsceneTimer > 80) {
+        bucketLiquid.setAttribute("visibility", "hidden");
+        heldBucket.setAttribute("visibility", "hidden");
+        playerGroup.setAttribute("visibility", "hidden"); // Boarded rocket
+        rocketFlameEl.setAttribute("visibility", "visible");
+        state.cutsceneStage = 4;
+        state.cutsceneTimer = 0;
+      }
+    } else if (state.cutsceneStage === 4) {
+      // Rocket launch!
+      statusLabel.textContent = "IGNITION — ESCAPING ZEPHYR!";
+      const lift = Math.pow(state.cutsceneTimer * 0.14, 2.2);
+      rocketEl.setAttribute("transform", `translate(830, ${340 - lift})`);
+      if (state.cutsceneTimer % 3 === 0) {
+        spawnParticles(830 + (Math.random() - 0.5) * 20, 480 - lift, "#ff9f43", 5);
+      }
+      if (state.cutsceneTimer > 110) {
+        state.mode = "END";
+        introText.textContent = "THE END";
+        introSub.textContent = "ZEPHYR ESCAPED — PREWORLD ORDER COMPLETE";
+        fadeOverlay.style.opacity = "1";
+      }
+    }
+  }
+
+  function update() {
+    state.time++;
+
+    if (state.mode === "CUTSCENE") {
+      // Keep player grounded during cutscene
+      player.y = 480 - player.h;
+      updateCutscene();
+      updateParticles();
+      renderPlayer();
+      return;
+    }
+
+    if (state.mode !== "PLAY") return;
+
+    // Cooldowns
+    if (player.shootCooldown > 0) player.shootCooldown--;
+    if (player.invuln > 0) player.invuln--;
+
+    // Horizontal movement
+    let move = 0;
+    if (state.keys["ArrowLeft"] || state.keys["KeyA"]) move -= 1;
+    if (state.keys["ArrowRight"] || state.keys["KeyD"]) move += 1;
+
+    player.vx = move * player.speed;
+    if (move !== 0) {
+      player.facing = move;
+      player.animFrame += 0.22;
+    } else {
+      player.animFrame = 0;
+    }
+
+    // Apply X movement & horizontal platform collisions
+    player.x += player.vx;
+    const pBoxX = { x: player.x - 12, y: player.y, w: 24, h: player.h };
+    for (const plat of state.platforms) {
+      if (rectIntersect(pBoxX, plat)) {
+        if (player.vx > 0) player.x = plat.x - 12;
+        else if (player.vx < 0) player.x = plat.x + plat.w + 12;
+      }
+    }
+
+    // Gravity & Vertical movement
+    player.vy += 0.55;
+    player.y += player.vy;
+    player.grounded = false;
+
+    const pBoxY = { x: player.x - 12, y: player.y, w: 24, h: player.h };
+    for (const plat of state.platforms) {
+      if (rectIntersect(pBoxY, plat)) {
+        if (player.vy > 0) {
+          player.y = plat.y - player.h;
+          player.vy = 0;
+          player.grounded = true;
+          player.jumps = 0;
+        } else if (player.vy < 0) {
+          player.y = plat.y + plat.h;
+          player.vy = 0;
+        }
+      }
+    }
+
+    // Continuous fire if holding shoot key
+    if (state.keys["KeyJ"] || state.keys["KeyZ"]) shootPlayer();
+
+    // Update Player Bullets
+    for (let i = state.bullets.length - 1; i >= 0; i--) {
+      const b = state.bullets[i];
+      b.x += b.vx;
+      b.el.setAttribute("x", b.x - 8);
+
+      let hit = b.x < 0 || b.x > 960;
+      for (const plat of state.platforms) {
+        if (b.x > plat.x && b.x < plat.x + plat.w && b.y > plat.y && b.y < plat.y + plat.h) {
+          hit = true;
+          break;
+        }
+      }
+
+      if (!hit) {
+        for (const en of state.enemies) {
+          if (en.dead) continue;
+          const eBox = { x: en.x - en.w / 2, y: en.y - en.h / 2, w: en.w, h: en.h };
+          if (b.x > eBox.x && b.x < eBox.x + eBox.w && b.y > eBox.y && b.y < eBox.y + eBox.h) {
+            en.hp -= 15;
+            hit = true;
+            spawnParticles(b.x, b.y, "#00f0ff", 6);
+            if (en.hp <= 0) {
+              en.dead = true;
+              en.el.remove();
+              spawnParticles(en.x, en.y, "#ff7675", 18);
+              if (en.type === "boss") {
+                startEndCutscene(en.x, en.y);
+              }
+            }
+            break;
+          }
+        }
+      }
+
+      if (hit) {
+        b.el.remove();
+        state.bullets.splice(i, 1);
+      }
+    }
+
+    // Update Enemies
+    let aliveCount = 0;
+    for (const en of state.enemies) {
+      if (en.dead) continue;
+      aliveCount++;
+
+      if (en.type === "crawler" || en.type === "golem") {
+        en.x += en.vx;
+        if (en.x < 60 || en.x > 890) en.vx *= -1;
+        // Turn toward player occasionally
+        if (Math.random() < 0.015) {
+          en.vx = Math.sign(player.x - en.x) * en.speed;
+        }
+      } else if (en.type === "flyer") {
+        en.x += en.vx;
+        if (en.x < 70 || en.x > 880) en.vx *= -1;
+        en.y = en.baseY + Math.sin(state.time * 0.07) * 35;
+        const flap = Math.sin(state.time * 0.4) * 18;
+        en.el.wingL.setAttribute("transform", `rotate(${flap})`);
+        en.el.wingR.setAttribute("transform", `rotate(${-flap})`);
+      } else if (en.type === "boss") {
+        en.x += en.vx;
+        if (en.x < 220 || en.x > 680) en.vx *= -1;
+        en.y = 370 + Math.sin(state.time * 0.05) * 45;
+        en.shootTimer--;
+        if (en.shootTimer <= 0) {
+          en.shootTimer = 65;
+          const angle = Math.atan2((player.y + 20) - en.y, player.x - en.x);
+          for (let spread = -0.25; spread <= 0.25; spread += 0.25) {
+            const ebEl = el("circle", { cx: en.x, cy: en.y, r: 7, fill: "#00ff88", filter: "url(#glow)" }, layerFx);
+            state.enemyBullets.push({
+              x: en.x, y: en.y,
+              vx: Math.cos(angle + spread) * 5.2,
+              vy: Math.sin(angle + spread) * 5.2,
+              el: ebEl
+            });
+          }
+        }
+      }
+
+      en.el.setAttribute("transform", `translate(${en.x}, ${en.y})`);
+
+      // Player-Enemy collision
+      const pHit = { x: player.x - 12, y: player.y + 4, w: 24, h: player.h - 4 };
+      const eHit = { x: en.x - en.w / 2 + 4, y: en.y - en.h / 2 + 4, w: en.w - 8, h: en.h - 8 };
+      if (rectIntersect(pHit, eHit)) {
+        damagePlayer(en.type === "boss" ? 25 : 15);
+      }
+    }
+
+    // Update Enemy Projectiles
+    for (let i = state.enemyBullets.length - 1; i >= 0; i--) {
+      const eb = state.enemyBullets[i];
+      eb.x += eb.vx;
+      eb.y += eb.vy;
+      eb.el.setAttribute("cx", eb.x);
+      eb.el.setAttribute("cy", eb.y);
+
+      const pHit = { x: player.x - 12, y: player.y + 4, w: 24, h: player.h - 4 };
+      if (eb.x > pHit.x && eb.x < pHit.x + pHit.w && eb.y > pHit.y && eb.y < pHit.y + pHit.h) {
+        damagePlayer(18);
+        eb.el.remove();
+        state.enemyBullets.splice(i, 1);
+      } else if (eb.x < 0 || eb.x > 960 || eb.y < 0 || eb.y > 540) {
+        eb.el.remove();
+        state.enemyBullets.splice(i, 1);
+      }
+    }
+
+    // Unlock Door when sector cleared
+    if (state.room < 15 && aliveCount === 0 && doorEl) {
+      doorEl.setAttribute("fill", "#00ff88");
+      statusLabel.textContent = "SECTOR CLEAR — PROCEED RIGHT >>";
+      statusLabel.style.color = "#00ff88";
+      if (player.x > 915) {
+        player.x = 55;
+        loadRoom(state.room + 1);
+      }
+    }
+
+    updateParticles();
+    renderPlayer();
+  }
+
+  function updateParticles() {
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const p = state.particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.life--;
+      p.el.setAttribute("cx", p.x);
+      p.el.setAttribute("cy", p.y);
+      p.el.setAttribute("opacity", Math.max(0, p.life / 35));
+      if (p.life <= 0) {
+        p.el.remove();
+        state.particles.splice(i, 1);
+      }
+    }
+  }
+
+  function renderPlayer() {
+    playerGroup.setAttribute("transform", `translate(${player.x}, ${player.y}) scale(${player.facing}, 1)`);
+    playerGroup.setAttribute("opacity", player.invuln > 0 && Math.floor(state.time / 3) % 2 === 0 ? "0.4" : "1");
+
+    // Realistic limb swing animation
+    const swing = player.grounded ? Math.sin(player.animFrame) * 22 : 25;
+    astroLegL.setAttribute("transform", `rotate(${swing}, -4, 34)`);
+    astroLegR.setAttribute("transform", `rotate(${-swing}, 5, 34)`);
+    astroArm.setAttribute("transform", `rotate(${-swing * 0.3}, 0, 17)`);
+  }
+
+  function resetGame() {
+    player.x = 90;
+    player.y = 380;
+    player.vx = 0;
+    player.vy = 0;
+    player.hp = 100;
+    player.invuln = 0;
+    player.hasBucket = false;
+    player.bucketFull = false;
+    heldBucket.setAttribute("visibility", "hidden");
+    bucketLiquid.setAttribute("visibility", "hidden");
+    playerGroup.setAttribute("visibility", "visible");
+    hpBar.style.width = "100%";
+    fadeOverlay.style.opacity = "0";
+    state.mode = "PLAY";
+    loadRoom(1);
+  }
+
+  // Input Listeners
+  window.addEventListener("keydown", (e) => {
+    state.keys[e.code] = true;
+    if ((e.code === "Space" || e.code === "KeyW" || e.code === "ArrowUp") && state.mode === "PLAY") {
+      if (player.jumps < player.maxJumps) {
+        player.vy = player.jumpPower;
+        player.jumps++;
+        spawnParticles(player.x, player.y + player.h, "#00f0ff", 6);
+      }
+    }
+    if (e.code === "KeyJ" || e.code === "KeyZ") {
+      shootPlayer();
+    }
+    if (e.code === "KeyR" && (state.mode === "DEAD" || state.mode === "END")) {
+      resetGame();
+    }
+  });
+
+  window.addEventListener("keyup", (e) => {
+    state.keys[e.code] = false;
+  });
+
+  world.addEventListener("mousedown", () => {
+    shootPlayer();
+  });
+
+  // Boot Sequence: Black Screen -> "Around 2020" -> Fade into Room 1
+  loadRoom(1);
+  renderPlayer();
+
+  setTimeout(() => {
+    fadeOverlay.style.opacity = "0";
+    setTimeout(() => {
+      state.mode = "PLAY";
+    }, 1200);
+  }, 2200);
+
+  function loop() {
+    update();
+    requestAnimationFrame(loop);
+  }
+  loop();
+})();
+</script>
+</body>
+</html>

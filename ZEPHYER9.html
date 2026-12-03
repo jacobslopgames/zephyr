@@ -1,0 +1,1336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ZEPHYR-9 — Classic Metroid-Style 2D Action</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #04060a;
+    color: #e2e8f0;
+    font-family: 'Courier New', Courier, monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    overflow: hidden;
+    user-select: none;
+  }
+  #cabinet {
+    position: relative;
+    border: 3px solid #1e293b;
+    border-radius: 6px;
+    box-shadow: 0 0 60px rgba(56, 189, 248, 0.18), inset 0 0 20px rgba(0,0,0,0.8);
+    background: #070a12;
+  }
+  canvas {
+    display: block;
+    image-rendering: pixelated;
+  }
+  #hud-footer {
+    margin-top: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    font-size: 13px;
+    color: #94a3b8;
+    background: #0b1120;
+    padding: 8px 18px;
+    border-radius: 6px;
+    border: 1px solid #1e293b;
+  }
+  kbd {
+    background: #1e293b;
+    color: #38bdf8;
+    padding: 2px 6px;
+    border-radius: 3px;
+    border: 1px solid #334155;
+    font-weight: bold;
+  }
+</style>
+</head>
+<body>
+
+<div id="cabinet">
+  <canvas id="game" width="960" height="576"></canvas>
+</div>
+
+<div id="hud-footer">
+  <span><kbd>A</kbd><kbd>D</kbd> / <kbd>←</kbd><kbd>→</kbd> Move</span>
+  <span><kbd>W</kbd> / <kbd>↑</kbd> Aim Up</span>
+  <span><kbd>S</kbd> / <kbd>↓</kbd> Morph Ball (Unlock)</span>
+  <span><kbd>Space</kbd> / <kbd>Z</kbd> Jump</span>
+  <span><kbd>J</kbd> / <kbd>X</kbd> / <kbd>Click</kbd> Shoot</span>
+  <span><kbd>K</kbd> / <kbd>C</kbd> Missile</span>
+  <span><kbd>M</kbd> Map / Audio</span>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const TILE = 32;
+const COLS = 30;
+const ROWS = 18;
+const GRAVITY = 0.52;
+const MAX_FALL = 12;
+
+// --- RETRO SYNTH AUDIO ---
+class RetroAudio {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+  }
+  init() {
+    if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+  }
+  tone(type, f1, f2, dur, vol = 0.14, delay = 0) {
+    if (this.muted) return;
+    this.init();
+    const t = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f1, t);
+    if (f2) osc.frequency.exponentialRampToValueAtTime(f2, t + dur);
+    gain.gain.setValueAtTime(vol, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + dur);
+  }
+  play(sfxName) {
+    switch (sfxName) {
+      case 'beam': this.tone('square', 680, 140, 0.11, 0.1); break;
+      case 'wave': this.tone('sawtooth', 920, 220, 0.16, 0.12); break;
+      case 'missile': this.tone('sawtooth', 260, 80, 0.25, 0.16); break;
+      case 'jump': this.tone('sine', 190, 460, 0.14, 0.13); break;
+      case 'morph': this.tone('triangle', 420, 180, 0.12, 0.14); break;
+      case 'door': this.tone('square', 220, 520, 0.18, 0.12); break;
+      case 'hit': this.tone('square', 150, 45, 0.09, 0.14); break;
+      case 'explode': this.tone('sawtooth', 120, 28, 0.35, 0.2); break;
+      case 'hurt': this.tone('sawtooth', 180, 55, 0.28, 0.2); break;
+      case 'save':
+        this.tone('sine', 440, 440, 0.12, 0.14, 0);
+        this.tone('sine', 660, 660, 0.18, 0.14, 0.1);
+        break;
+      case 'fanfare':
+        const notes = [330, 440, 554, 659, 880];
+        notes.forEach((n, i) => this.tone('triangle', n, n, 0.18, 0.16, i * 0.11));
+        break;
+    }
+  }
+}
+const sfx = new RetroAudio();
+
+// --- INPUT ---
+const keys = {};
+const pressed = {};
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (!keys[k]) pressed[k] = true;
+  keys[k] = true;
+  if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) e.preventDefault();
+  if (k === 'm') sfx.muted = !sfx.muted;
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+canvas.addEventListener('mousedown', () => { pressed['mouse'] = true; keys['mouse'] = true; });
+window.addEventListener('mouseup', () => { keys['mouse'] = false; });
+
+// --- METROID-STYLE INTERCONNECTED ROOM MAP (4x3 GRID = 12 ROOMS) ---
+// Legend:
+// '#' = Brinstar/Norfair Wall, '.' = Air, 'S' = Acid/Lava Spikes
+// 'D' = Blue Hatch Door (Any shot opens), 'R' = Red Missile Hatch (Requires Missile!)
+// 'B' = Crumble/Morph Block (Requires Morph Ball tunnel or Wave Beam)
+// 'H' = Save & Recharge Station
+// '1' = Morph Ball, '2' = Missile Launcher (+10 Missiles), '3' = Hi-Jump Boots, '4' = Wave Beam, '5' = Energy Tank (+50 Max HP), '6' = Missile Tank (+10)
+// 'Z' = Zoomer (Wall crawler), 'K' = Skree/Flyer, 'P' = Space Pirate Trooper, 'M' = Metroid Hatchling, 'X' = MOTHER BRAIN CORE (Boss)
+
+const ROOMS = {
+  // ROW 0: CRATERIA & UPPER BRINSTAR
+  "0,0": {
+    zone: "CRATERIA SURFACE",
+    bg1: "#070b14", bg2: "#132238", wall: "#1e3a5f", trim: "#38bdf8",
+    grid: [
+      "##############################",
+      "#............................#",
+      "#..5.........................#",
+      "#..####......................#",
+      "#.........####...............#",
+      "#................####........#",
+      "#............................#",
+      "#..........K...........####..#",
+      "#............................#",
+      "#.....####...................#",
+      "#...................Z........#",
+      "#................#######.....#",
+      "#............................#",
+      "#........#####..............D.",
+      "#...........................D.",
+      "#..H........................D.",
+      "##############################",
+      "##############################"
+    ]
+  },
+  "1,0": {
+    zone: "LANDING SHAFT",
+    bg1: "#060d12", bg2: "#0f292e", wall: "#134e4a", trim: "#2dd4bf",
+    grid: [
+      "##############################",
+      "#............................#",
+      "#............................#",
+      "#..........#######...........#",
+      "#............................#",
+      "#....####...........####.....#",
+      "#............................#",
+      "#.............K..............#",
+      "#.........########...........#",
+      "#............................#",
+      "#....####...........####.....#",
+      "#............................#",
+      "#............................#",
+      ".D..........................D.",
+      ".D..........................D.",
+      ".D...........H..............D.",
+      "#############....#############",
+      "#############....#############"
+    ]
+  },
+  "2,0": {
+    zone: "GREEN BRINSTAR",
+    bg1: "#06120c", bg2: "#0f2e1d", wall: "#14532d", trim: "#4ade80",
+    grid: [
+      "##############################",
+      "#............................#",
+      "#........................6...#",
+      "#......................#####.#",
+      "#...............####.........#",
+      "#........####................#",
+      "#............................#",
+      "#....K...................K...#",
+      "#..####......................#",
+      "#..............####..........#",
+      "#............................#",
+      "#...................####.....#",
+      "#............................#",
+      ".D.........####.............R.",
+      ".D..........................R.",
+      ".D....Z.....................R.",
+      "##############################",
+      "##############################"
+    ]
+  },
+  "3,0": {
+    zone: "CHOZO STATUE CHAMBER",
+    bg1: "#140e06", bg2: "#2e200f", wall: "#713f12", trim: "#facc15",
+    grid: [
+      "##############################",
+      "#............................#",
+      "#...........#####............#",
+      "#...........##3BB............#",
+      "#...........#####............#",
+      "#............................#",
+      "#......####.......####.......#",
+      "#............................#",
+      "#............................#",
+      "#.........#########..........#",
+      "#............................#",
+      "#............................#",
+      "#............................#",
+      ".R..........................#.",
+      ".R..........................#.",
+      ".R..........H...............#.",
+      "##############################",
+      "##############################"
+    ]
+  },
+
+  // ROW 1: CENTRAL CAVERNS & MORPH TUNNELS
+  "0,1": {
+    zone: "MORPH VAULT",
+    bg1: "#0c0a18", bg2: "#1e1b4b", wall: "#312e81", trim: "#818cf8",
+    grid: [
+      "##############################",
+      "#............................#",
+      "#............................#",
+      "#...1........................#",
+      "#..####......................#",
+      "#.........####...............#",
+      "#.................####.......#",
+      "#............................#",
+      "#...........Z................#",
+      "#.........######.............#",
+      "#............................#",
+      "#....####....................#",
+      "#............................#",
+      "#.......................####D.",
+      "#.......................#...D.",
+      "#..........SSSS.........#...D.",
+      "##############################",
+      "##############################"
+    ]
+  },
+  "1,1": {
+    zone: "CENTRAL ELEVATOR",
+    bg1: "#060d12", bg2: "#0f292e", wall: "#134e4a", trim: "#2dd4bf",
+    grid: [
+      "#############....#############",
+      "#............................#",
+      "#............................#",
+      "#..........#######...........#",
+      "#............................#",
+      "#....####...........####.....#",
+      "#............................#",
+      "#.............P..............#",
+      "#.........########...........#",
+      "#............................#",
+      "#....####...........####.....#",
+      "#............................#",
+      "#............................#",
+      ".D..........................D.",
+      ".D..........................D.",
+      ".D..........................D.",
+      "#############....#############",
+      "#############....#############"
+    ]
+  },
+  "2,1": {
+    zone: "ARMORY CORRIDOR",
+    bg1: "#180a0c", bg2: "#331218", wall: "#881337", trim: "#fb7185",
+    grid: [
+      "##############################",
+      "#............................#",
+      "#............................#",
+      "#.........................2..#",
+      "#.......................####.#",
+      "#.................####.......#",
+      "#............................#",
+      "#..........####..............#",
+      "#............................#",
+      "#....####...........P........#",
+      "#............................#",
+      "#..............####..........#",
+      "#............................#",
+      ".D...####...................D.",
+      ".D..........................D.",
+      ".D..........SSSSSS..........D.",
+      "##############################",
+      "##############################"
+    ]
+  },
+  "3,1": {
+    zone: "WAVE SANCTUARY",
+    bg1: "#16091c", bg2: "#2e103b", wall: "#581c87", trim: "#c084fc",
+    grid: [
+      "##############################",
+      "#............................#",
+      "#.......................4....#",
+      "#......................####..#",
+      "#...............####.........#",
+      "#........####................#",
+      "#............................#",
+      "#....M...................M...#",
+      "#..####......................#",
+      "#..............####..........#",
+      "#............................#",
+      "#....................####....#",
+      "#............................#",
+      ".D.........####..............#",
+      ".D...........................#",
+      ".D....Z...........SSSS.......#",
+      "##############################",
+      "##############################"
+    ]
+  },
+
+  // ROW 2: LOWER NORFAIR & TOURIAN BOSS LAIR
+  "0,2": {
+    zone: "NORFAIR DEPTHS",
+    bg1: "#1c0906", bg2: "#3b140c", wall: "#7c2d12", trim: "#fb923c",
+    grid: [
+      "##############################",
+      "#............................#",
+      "#............................#",
+      "#............................#",
+      "#....####...........####.....#",
+      "#............................#",
+      "#.............M..............#",
+      "#.........########...........#",
+      "#............................#",
+      "#.....####.........####......#",
+      "#............................#",
+      "#..5.........................#",
+      "#..####......................#",
+      "#.......................####D.",
+      "#.......................#...D.",
+      "#.........SSSSSSSS......#...D.",
+      "##############################",
+      "##############################"
+    ]
+  },
+  "1,2": {
+    zone: "MAGMA CROSSING",
+    bg1: "#1c0906", bg2: "#3b140c", wall: "#7c2d12", trim: "#fb923c",
+    grid: [
+      "#############....#############",
+      "#............................#",
+      "#............................#",
+      "#............................#",
+      "#.....####..........####.....#",
+      "#............................#",
+      "#............P...............#",
+      "#.........#######............#",
+      "#............................#",
+      "#....####..........####......#",
+      "#............................#",
+      "#............................#",
+      "#............................#",
+      ".D..H.......................R.",
+      ".D..####....................R.",
+      ".D.........SSSSSSSS.........R.",
+      "##############################",
+      "##############################"
+    ]
+  },
+  "2,2": {
+    zone: "TOURIAN APPROACH",
+    bg1: "#140812", bg2: "#290e24", wall: "#701a75", trim: "#f472b6",
+    grid: [
+      "##############################",
+      "#............................#",
+      "#............................#",
+      "#...6........................#",
+      "#..####.......####...........#",
+      "#............................#",
+      "#.....................####...#",
+      "#..........M.................#",
+      "#........######..............#",
+      "#............................#",
+      "#......................####..#",
+      "#............................#",
+      "#............................#",
+      ".R..........................R.",
+      ".R..........................R.",
+      ".R........SSSSSSSS..........R.",
+      "##############################",
+      "##############################"
+    ]
+  },
+  "3,2": {
+    zone: "TOURIAN CENTRAL CORE",
+    bg1: "#1a0408", bg2: "#380812", wall: "#881337", trim: "#f43f5e",
+    grid: [
+      "##############################",
+      "#............................#",
+      "#............................#",
+      "#............................#",
+      "#............................#",
+      "#............................#",
+      "#.....####..........####.....#",
+      "#............................#",
+      "#............................#",
+      "#............................#",
+      "#..........########..........#",
+      "#............................#",
+      "#............................#",
+      ".R...................X.......#",
+      ".R...........................#",
+      ".R...........................#",
+      "##############################",
+      "##############################"
+    ]
+  }
+};
+
+// --- GAME STATE ---
+const state = {
+  screen: 'TITLE', // TITLE, PLAY, TRANSITION, VICTORY, GAMEOVER
+  rx: 1, ry: 0,
+  visited: new Set(["1,0"]),
+  collected: new Set(),
+  openDoors: new Set(),
+  shake: 0,
+  banner: "",
+  bannerTime: 0,
+  toast: "",
+  toastTime: 0,
+  transDir: null,
+  transProgress: 0,
+  savePoint: { rx: 1, ry: 0, x: 460, y: 460 }
+};
+
+const player = {
+  x: 460, y: 460,
+  w: 22, h: 34,
+  vx: 0, vy: 0,
+  speed: 4.5,
+  jumpVel: -15.8,
+  facing: 1,
+  aimUp: false,
+  grounded: false,
+  coyote: 0,
+  jumpBuf: 0,
+  morph: false,
+  hp: 99,
+  maxHp: 99,
+  missiles: 0,
+  maxMissiles: 0,
+  invuln: 0,
+  fireTimer: 0,
+  // Suit Upgrades
+  hasMorph: false,
+  hasMissiles: false,
+  hasHiJump: false,
+  hasWave: false
+};
+
+let shots = [];
+let enemyShots = [];
+let enemies = [];
+let items = [];
+let particles = [];
+let boss = null;
+
+function roomKey(rx = state.rx, ry = state.ry) {
+  return `${rx},${ry}`;
+}
+
+function loadRoom(rx, ry) {
+  state.rx = rx;
+  state.ry = ry;
+  const k = roomKey(rx, ry);
+  state.visited.add(k);
+  const rData = ROOMS[k];
+
+  state.banner = rData.zone;
+  state.bannerTime = 140;
+
+  shots = [];
+  enemyShots = [];
+  enemies = [];
+  items = [];
+  boss = null;
+
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const ch = rData.grid[r][c];
+      const wx = c * TILE;
+      const wy = r * TILE;
+      const uid = `${k}:${c},${r}`;
+
+      if (ch === 'Z') {
+        enemies.push({ kind: 'zoomer', x: wx + 4, y: wy + 8, w: 24, h: 24, vx: 1.7, vy: 0, hp: 20, flash: 0 });
+      } else if (ch === 'K') {
+        enemies.push({ kind: 'skree', x: wx + 4, y: wy + 4, w: 24, h: 24, baseY: wy + 4, t: Math.random() * 6, vx: 1.6, hp: 25, flash: 0 });
+      } else if (ch === 'P') {
+        enemies.push({ kind: 'pirate', x: wx + 3, y: wy - 4, w: 26, h: 36, vx: 1.4, hp: 50, cd: 75, flash: 0 });
+      } else if (ch === 'M') {
+        enemies.push({ kind: 'metroid', x: wx, y: wy, w: 30, h: 28, vx: 0, vy: 0, hp: 60, flash: 0 });
+      } else if (ch === 'X' && !state.collected.has('MOTHER_BRAIN_DEAD')) {
+        boss = {
+          x: wx - 24, y: wy - 48, w: 72, h: 80,
+          hp: 450, maxHp: 450,
+          timer: 70, ringTimer: 130, flash: 0
+        };
+      } else if (['1', '2', '3', '4', '5', '6'].includes(ch) && !state.collected.has(uid)) {
+        items.push({ uid, kind: ch, x: wx + 6, y: wy + 6, w: 20, h: 20, bob: 0 });
+      }
+    }
+  }
+}
+
+function tileAt(px, py) {
+  const c = Math.floor(px / TILE);
+  const r = Math.floor(py / TILE);
+  if (c < 0 || c >= COLS || r < 0 || r >= ROWS) return '.';
+  const k = roomKey();
+  const ch = ROOMS[k].grid[r][c];
+  if ((ch === 'D' || ch === 'R') && state.openDoors.has(`${k}:${c},${r}`)) return '.';
+  return ch;
+}
+
+function solidAt(px, py) {
+  const t = tileAt(px, py);
+  return t === '#' || t === 'D' || t === 'R';
+}
+
+function spawnFx(x, y, col, n = 10, spd = 4) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = (0.25 + Math.random() * 0.75) * spd;
+    particles.push({
+      x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+      life: 16 + Math.random() * 14, max: 30, sz: 2 + Math.random() * 3, col
+    });
+  }
+}
+
+function toast(msg) {
+  state.toast = msg;
+  state.toastTime = 220;
+}
+
+function hurtPlayer(dmg, knockX) {
+  if (player.invuln > 0) return;
+  player.hp = Math.max(0, player.hp - dmg);
+  player.invuln = 65;
+  player.vx = knockX;
+  player.vy = -5.2;
+  state.shake = 10;
+  sfx.play('hurt');
+  spawnFx(player.x + player.w / 2, player.y + player.h / 2, '#f43f5e', 16, 5);
+  if (player.hp <= 0) state.screen = 'GAMEOVER';
+}
+
+function fireWeapon(isMissile = false) {
+  if (player.fireTimer > 0) return;
+  if (isMissile) {
+    if (!player.hasMissiles || player.missiles <= 0) return;
+    player.missiles--;
+    player.fireTimer = 18;
+    sfx.play('missile');
+  } else {
+    player.fireTimer = player.hasWave ? 5 : 5;
+    sfx.play(player.hasWave ? 'wave' : 'beam');
+  }
+
+  const cx = player.x + player.w / 2;
+  const cy = player.y + (player.morph ? 8 : 13);
+  const vx = player.aimUp ? 0 : player.facing * (isMissile ? 10.5 : 10);
+  const vy = player.aimUp ? (isMissile ? -10.5 : -10) : 0;
+
+  shots.push({
+    x: cx - 5, y: cy - 4,
+    w: isMissile ? 12 : (player.hasWave ? 14 : 10),
+    h: isMissile ? 12 : (player.hasWave ? 14 : 6),
+    vx, vy,
+    baseX: cx, baseY: cy,
+    age: 0,
+    isMissile,
+    wave: !isMissile && player.hasWave,
+    dmg: isMissile ? 45 : (player.hasWave ? 22 : 10)
+  });
+}
+
+function update() {
+  if (state.screen === 'TITLE') {
+    if (pressed['enter'] || pressed[' '] || pressed['mouse']) {
+      sfx.init();
+      state.screen = 'PLAY';
+      loadRoom(1, 0);
+      toast("MISSION: EXPLORE PLANET ZEPHYR & DESTROY MOTHER BRAIN");
+    }
+    clearPressed();
+    return;
+  }
+
+  if (state.screen === 'GAMEOVER') {
+    if (pressed['r'] || pressed['enter'] || pressed[' ']) {
+      player.hp = player.maxHp;
+      player.missiles = player.maxMissiles;
+      player.vx = 0; player.vy = 0;
+      player.morph = false; player.h = 34;
+      player.x = state.savePoint.x;
+      player.y = state.savePoint.y;
+      state.screen = 'PLAY';
+      loadRoom(state.savePoint.rx, state.savePoint.ry);
+      toast("RESTORED AT SAVE STATION");
+    }
+    clearPressed();
+    return;
+  }
+
+  if (state.screen === 'VICTORY') {
+    if (pressed['r']) location.reload();
+    clearPressed();
+    return;
+  }
+
+  if (state.shake > 0) state.shake *= 0.85;
+  if (state.bannerTime > 0) state.bannerTime--;
+  if (state.toastTime > 0) state.toastTime--;
+  if (player.invuln > 0) player.invuln--;
+  if (player.fireTimer > 0) player.fireTimer--;
+
+  const left = keys['a'] || keys['arrowleft'];
+  const right = keys['d'] || keys['arrowright'];
+  const up = keys['w'] || keys['arrowup'];
+  const down = keys['s'] || keys['arrowdown'];
+  const downPress = pressed['s'] || pressed['arrowdown'];
+  const upPress = pressed['w'] || pressed['arrowup'];
+  const jumpHold = keys[' '] || keys['z'];
+  const jumpPress = pressed[' '] || pressed['z'];
+  const shootHold = keys['j'] || keys['x'] || keys['mouse'];
+  const missilePress = pressed['k'] || pressed['c'];
+
+  // Morph Ball Toggle
+  if (downPress && player.hasMorph && !player.morph && player.grounded) {
+    player.morph = true;
+    player.y += 16;
+    player.h = 18;
+    sfx.play('morph');
+    spawnFx(player.x + 11, player.y + 9, '#818cf8', 8, 2.5);
+  } else if ((upPress || jumpPress) && player.morph) {
+    // Check headroom before unmorphing
+    if (!solidAt(player.x + 3, player.y - 16) && !solidAt(player.x + player.w - 3, player.y - 16)) {
+      player.morph = false;
+      player.y -= 16;
+      player.h = 34;
+      sfx.play('morph');
+    }
+  }
+
+  player.aimUp = up && !player.morph;
+
+  // Horizontal Move
+  const dir = (right ? 1 : 0) - (left ? 1 : 0);
+  if (dir !== 0) {
+    player.facing = dir;
+    player.vx += dir * 0.9;
+    const maxSpd = player.morph ? player.speed * 1.15 : player.speed;
+    if (Math.abs(player.vx) > maxSpd) player.vx = dir * maxSpd;
+  } else {
+    player.vx *= 0.74;
+    if (Math.abs(player.vx) < 0.1) player.vx = 0;
+  }
+
+  // Jump (Hi-Jump boots boost height)
+  if (player.grounded) player.coyote = 6;
+  else if (player.coyote > 0) player.coyote--;
+
+  if (jumpPress && !player.morph) player.jumpBuf = 6;
+  else if (player.jumpBuf > 0) player.jumpBuf--;
+
+  if (player.jumpBuf > 0 && player.coyote > 0) {
+    player.vy = player.hasHiJump ? -13.4 : player.jumpVel;
+    player.grounded = false;
+    player.coyote = 0;
+    player.jumpBuf = 0;
+    sfx.play('jump');
+    spawnFx(player.x + 11, player.y + player.h, '#94a3b8', 6, 2);
+  }
+  if (!jumpHold && player.vy < -3.2) player.vy *= 0.65;
+
+  player.vy = Math.min(MAX_FALL, player.vy + GRAVITY);
+
+  // Weapons (can drop morph bombs if morphed, or fire beams/missiles standing)
+  if (missilePress && !player.morph) fireWeapon(true);
+  else if (shootHold && !player.morph) fireWeapon(false);
+
+  // Move X & Collide
+  player.x += player.vx;
+  if (player.vx > 0) {
+    if (solidAt(player.x + player.w, player.y + 3) || solidAt(player.x + player.w, player.y + player.h - 3)) {
+      player.x = Math.floor((player.x + player.w) / TILE) * TILE - player.w - 0.01;
+      player.vx = 0;
+    }
+  } else if (player.vx < 0) {
+    if (solidAt(player.x, player.y + 3) || solidAt(player.x, player.y + player.h - 3)) {
+      player.x = (Math.floor(player.x / TILE) + 1) * TILE + 0.01;
+      player.vx = 0;
+    }
+  }
+
+  // Move Y & Collide
+  player.y += player.vy;
+  player.grounded = false;
+  if (player.vy > 0) {
+    if (solidAt(player.x + 3, player.y + player.h) || solidAt(player.x + player.w - 3, player.y + player.h)) {
+      player.y = Math.floor((player.y + player.h) / TILE) * TILE - player.h - 0.01;
+      player.vy = 0;
+      player.grounded = true;
+    }
+  } else if (player.vy < 0) {
+    if (solidAt(player.x + 3, player.y) || solidAt(player.x + player.w - 3, player.y)) {
+      player.y = (Math.floor(player.y / TILE) + 1) * TILE + 0.01;
+      player.vy = 0;
+    }
+  }
+
+  // Hazards & Save Stations
+  const midT = tileAt(player.x + player.w / 2, player.y + player.h / 2);
+  const botT = tileAt(player.x + player.w / 2, player.y + player.h - 2);
+  if (midT === 'S' || botT === 'S') hurtPlayer(20, -player.facing * 4);
+
+  if (midT === 'H') {
+    if (player.hp < player.maxHp || player.missiles < player.maxMissiles) {
+      player.hp = player.maxHp;
+      player.missiles = player.maxMissiles;
+      sfx.play('save');
+      spawnFx(player.x + 11, player.y + 16, '#4ade80', 16, 3.5);
+      toast("ENERGY & MISSILES RECHARGED • PROGRESS SAVED");
+    }
+    state.savePoint = { rx: state.rx, ry: state.ry, x: player.x, y: player.y };
+  }
+
+  // Room Transitions (4x3 grid)
+  if (player.x + player.w / 2 < 0 && state.rx > 0) {
+    player.x = canvas.width - player.w - 10;
+    loadRoom(state.rx - 1, state.ry);
+  } else if (player.x + player.w / 2 > canvas.width && state.rx < 3) {
+    player.x = 10;
+    loadRoom(state.rx + 1, state.ry);
+  } else if (player.y + player.h / 2 < 0 && state.ry > 0) {
+    player.y = canvas.height - player.h - 10;
+    loadRoom(state.rx, state.ry - 1);
+  } else if (player.y + player.h / 2 > canvas.height && state.ry < 2) {
+    player.y = 10;
+    loadRoom(state.rx, state.ry + 1);
+  }
+
+  // Collect Items
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    it.bob += 0.08;
+    if (overlap(player, it)) {
+      state.collected.add(it.uid);
+      items.splice(i, 1);
+      sfx.play('fanfare');
+      state.shake = 6;
+      spawnFx(it.x + 10, it.y + 10, '#facc15', 24, 5);
+      if (it.kind === '1') {
+        player.hasMorph = true;
+        toast("MORPH BALL ACQUIRED — PRESS [S / DOWN] TO ROLL THROUGH TUNNELS");
+      } else if (it.kind === '2') {
+        player.hasMissiles = true;
+        player.maxMissiles += 15;
+        player.missiles = player.maxMissiles;
+        toast("MISSILE LAUNCHER ACQUIRED — PRESS [K / C] TO BLAST RED HATCHES");
+      } else if (it.kind === '3') {
+        player.hasHiJump = true;
+        toast("HI-JUMP BOOTS ACQUIRED — JUMP HEIGHT SIGNIFICANTLY INCREASED");
+      } else if (it.kind === '4') {
+        player.hasWave = true;
+        toast("WAVE BEAM ACQUIRED — OSCILLATING PLASMA PIERCES WALLS");
+      } else if (it.kind === '5') {
+        player.maxHp += 50;
+        player.hp = player.maxHp;
+        toast("ENERGY TANK ACQUIRED — MAX ENERGY +50");
+      } else if (it.kind === '6') {
+        player.maxMissiles += 10;
+        player.missiles = player.maxMissiles;
+        toast("MISSILE EXPANSION ACQUIRED — CAPACITY +10");
+      }
+    }
+  }
+
+  // Update Shots
+  for (let i = shots.length - 1; i >= 0; i--) {
+    const s = shots[i];
+    s.age++;
+    s.x += s.vx;
+    s.y += s.vy;
+    if (s.wave) {
+      if (s.vx !== 0) s.y = s.baseY + Math.sin(s.age * 0.45) * 16;
+      else s.x = s.baseX + Math.sin(s.age * 0.45) * 16;
+    }
+
+    if (s.age > 65 || s.x < -10 || s.x > canvas.width + 10 || s.y < -10 || s.y > canvas.height + 10) {
+      shots.splice(i, 1);
+      continue;
+    }
+
+    const tc = Math.floor((s.x + s.w / 2) / TILE);
+    const tr = Math.floor((s.y + s.h / 2) / TILE);
+    const t = tileAt(s.x + s.w / 2, s.y + s.h / 2);
+
+    if (t === 'D') {
+      openHatchColumn(tc, tr);
+      sfx.play('door');
+      spawnFx(s.x, s.y, '#38bdf8', 12, 3);
+      shots.splice(i, 1);
+      continue;
+    } else if (t === 'R') {
+      if (s.isMissile) {
+        openHatchColumn(tc, tr);
+        sfx.play('explode');
+        state.shake = 6;
+        spawnFx(s.x, s.y, '#f43f5e', 18, 4.5);
+      } else {
+        sfx.play('hit');
+        toast("RED HATCH LOCKED — REQUIRES MISSILE [K / C]");
+        spawnFx(s.x, s.y, '#fb7185', 6, 2);
+      }
+      shots.splice(i, 1);
+      continue;
+    } else if (t === '#' && !s.wave) {
+      spawnFx(s.x, s.y, s.isMissile ? '#fb923c' : '#38bdf8', 6, 2.5);
+      shots.splice(i, 1);
+      continue;
+    }
+
+    // Enemy Hits
+    let consumed = false;
+    for (let j = enemies.length - 1; j >= 0; j--) {
+      const e = enemies[j];
+      if (overlap(s, e)) {
+        e.hp -= s.dmg;
+        e.flash = 5;
+        sfx.play('hit');
+        spawnFx(s.x, s.y, '#facc15', 8, 3);
+        if (!s.wave) consumed = true;
+        if (e.hp <= 0) {
+          sfx.play('explode');
+          spawnFx(e.x + e.w / 2, e.y + e.h / 2, '#fb923c', 18, 4.5);
+          if (Math.random() < 0.45) {
+            if (player.hasMissiles && player.missiles < player.maxMissiles && Math.random() < 0.4) {
+              player.missiles = Math.min(player.maxMissiles, player.missiles + 2);
+            } else {
+              player.hp = Math.min(player.maxHp, player.hp + 15);
+            }
+          }
+          enemies.splice(j, 1);
+        }
+        if (consumed) break;
+      }
+    }
+
+    // Boss Hit
+    if (!consumed && boss && overlap(s, boss)) {
+      boss.hp -= s.dmg;
+      boss.flash = 5;
+      sfx.play('hit');
+      spawnFx(s.x, s.y, '#f43f5e', 10, 4);
+      if (!s.wave) consumed = true;
+      if (boss.hp <= 0) {
+        state.collected.add('MOTHER_BRAIN_DEAD');
+        sfx.play('explode');
+        state.shake = 22;
+        spawnFx(boss.x + boss.w / 2, boss.y + boss.h / 2, '#f43f5e', 65, 8);
+        boss = null;
+        setTimeout(() => { state.screen = 'VICTORY'; }, 1000);
+      }
+    }
+
+    if (consumed) shots.splice(i, 1);
+  }
+
+  // Update Enemies
+  for (const e of enemies) {
+    if (e.flash > 0) e.flash--;
+    if (e.kind === 'zoomer') {
+      e.x += e.vx;
+      const fx = e.vx > 0 ? e.x + e.w + 2 : e.x - 2;
+      if (solidAt(fx, e.y + e.h / 2) || !solidAt(fx, e.y + e.h + 4)) e.vx *= -1;
+    } else if (e.kind === 'skree') {
+      e.t += 0.06;
+      e.x += e.vx;
+      e.y = e.baseY + Math.sin(e.t) * 26;
+      const fx = e.vx > 0 ? e.x + e.w + 2 : e.x - 2;
+      if (solidAt(fx, e.y + 12) || e.x < TILE || e.x > canvas.width - TILE - e.w) e.vx *= -1;
+    } else if (e.kind === 'pirate') {
+      e.x += e.vx;
+      const fx = e.vx > 0 ? e.x + e.w + 2 : e.x - 2;
+      if (solidAt(fx, e.y + 18) || !solidAt(fx, e.y + e.h + 4)) e.vx *= -1;
+      e.cd--;
+      if (e.cd <= 0) {
+        e.cd = 95;
+        const dirToP = player.x > e.x ? 1 : -1;
+        enemyShots.push({ x: e.x + 12, y: e.y + 14, w: 10, h: 6, vx: dirToP * 5.2, vy: 0, life: 130 });
+      }
+    } else if (e.kind === 'metroid') {
+      const dx = (player.x + 11) - (e.x + 15);
+      const dy = (player.y + 15) - (e.y + 14);
+      const dist = Math.hypot(dx, dy) || 1;
+      if (dist < 360) {
+        e.vx += (dx / dist) * 0.14;
+        e.vy += (dy / dist) * 0.14;
+        const spd = Math.hypot(e.vx, e.vy);
+        if (spd > 2.7) { e.vx = (e.vx / spd) * 2.7; e.vy = (e.vy / spd) * 2.7; }
+      }
+      e.x += e.vx;
+      e.y += e.vy;
+    }
+
+    if (overlap(player, e)) hurtPlayer(15, player.x < e.x ? -5 : 5);
+  }
+
+  // Update Boss (Mother Brain Core)
+  if (boss) {
+    if (boss.flash > 0) boss.flash--;
+    boss.timer--;
+    boss.ringTimer--;
+    const rage = boss.hp < boss.maxHp * 0.5 ? 1.35 : 1;
+
+    if (boss.timer <= 0) {
+      boss.timer = Math.floor(65 / rage);
+      const cx = boss.x + 20;
+      const cy = boss.y + 38;
+      const ang = Math.atan2((player.y + 16) - cy, (player.x + 11) - cx);
+      for (let off = -0.28; off <= 0.28; off += 0.28) {
+        enemyShots.push({
+          x: cx, y: cy, w: 10, h: 10,
+          vx: Math.cos(ang + off) * 5.2 * rage,
+          vy: Math.sin(ang + off) * 5.2 * rage,
+          life: 160
+        });
+      }
+    }
+    if (boss.ringTimer <= 0) {
+      boss.ringTimer = Math.floor(140 / rage);
+      enemyShots.push({ x: boss.x, y: boss.y + 62, w: 12, h: 12, vx: -4.8 * rage, vy: 0, life: 180 });
+    }
+    if (overlap(player, boss)) hurtPlayer(25, -7);
+  }
+
+  // Enemy Projectiles
+  for (let i = enemyShots.length - 1; i >= 0; i--) {
+    const es = enemyShots[i];
+    es.x += es.vx;
+    es.y += es.vy;
+    es.life--;
+    if (es.life <= 0 || solidAt(es.x + es.w / 2, es.y + es.h / 2)) {
+      enemyShots.splice(i, 1);
+      continue;
+    }
+    if (overlap(player, es)) {
+      hurtPlayer(15, es.vx > 0 ? 4 : -4);
+      enemyShots.splice(i, 1);
+    }
+  }
+
+  // Particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.life--;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  clearPressed();
+}
+
+function openHatchColumn(c, r) {
+  const k = roomKey();
+  const ch = ROOMS[k].grid[r][c];
+  for (let rr = 0; rr < ROWS; rr++) {
+    if (ROOMS[k].grid[rr][c] === ch) {
+      state.openDoors.add(`${k}:${c},${rr}`);
+    }
+  }
+}
+
+function overlap(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function clearPressed() {
+  for (const k in pressed) delete pressed[k];
+}
+
+// --- RENDER ---
+function draw() {
+  const rData = ROOMS[roomKey()];
+  ctx.save();
+  if (state.shake > 0.4) {
+    ctx.translate((Math.random() - 0.5) * state.shake, (Math.random() - 0.5) * state.shake);
+  }
+
+  // Cavern Background
+  const g = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  g.addColorStop(0, rData.bg1);
+  g.addColorStop(1, rData.bg2);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle Cavern Ribs
+  ctx.fillStyle = 'rgba(255,255,255,0.02)';
+  for (let x = 48; x < canvas.width; x += 128) {
+    ctx.fillRect(x, 0, 24, canvas.height);
+  }
+
+  // Tiles
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = tileAt(c * TILE + 16, r * TILE + 16);
+      const wx = c * TILE;
+      const wy = r * TILE;
+
+      if (t === '#') {
+        ctx.fillStyle = rData.wall;
+        ctx.fillRect(wx, wy, TILE, TILE);
+        ctx.strokeStyle = rData.trim;
+        ctx.globalAlpha = 0.35;
+        ctx.strokeRect(wx + 1, wy + 1, TILE - 2, TILE - 2);
+        ctx.globalAlpha = 1;
+      } else if (t === 'D' || t === 'R') {
+        const col = t === 'D' ? '#38bdf8' : '#f43f5e';
+        ctx.fillStyle = col;
+        ctx.fillRect(wx + 6, wy, TILE - 12, TILE);
+        ctx.fillStyle = '#090d16';
+        ctx.fillRect(wx + 12, wy + 4, 8, TILE - 8);
+      } else if (t === 'S') {
+        ctx.fillStyle = '#f97316';
+        ctx.fillRect(wx, wy + 12, TILE, TILE - 12);
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(wx + 4, wy + 12, TILE - 8, 4);
+      } else if (t === 'H') {
+        const pulse = 0.5 + Math.sin(Date.now() * 0.007) * 0.35;
+        ctx.fillStyle = `rgba(74, 222, 128, ${pulse * 0.3})`;
+        ctx.fillRect(wx - 4, wy - 20, TILE + 8, TILE + 20);
+        ctx.fillStyle = '#4ade80';
+        ctx.fillRect(wx + 2, wy + 24, TILE - 4, 8);
+      }
+    }
+  }
+
+  // Chozo Item Orbs
+  const itemNames = { '1': 'MORPH', '2': 'MISSILE', '3': 'HI-JUMP', '4': 'WAVE', '5': 'E-TANK', '6': '+MISSILE' };
+  const itemCols = { '1': '#818cf8', '2': '#f43f5e', '3': '#facc15', '4': '#c084fc', '5': '#4ade80', '6': '#fb7185' };
+  for (const it of items) {
+    const by = it.y + Math.sin(it.bob) * 4;
+    ctx.shadowColor = itemCols[it.kind];
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = itemCols[it.kind];
+    ctx.beginPath();
+    ctx.arc(it.x + 10, by + 10, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(itemNames[it.kind], it.x + 10, by - 6);
+  }
+
+  // Enemies
+  for (const e of enemies) {
+    if (e.flash > 0) ctx.fillStyle = '#ffffff';
+    else if (e.kind === 'zoomer') ctx.fillStyle = '#fb923c';
+    else if (e.kind === 'skree') ctx.fillStyle = '#a855f7';
+    else if (e.kind === 'pirate') ctx.fillStyle = '#ef4444';
+    else ctx.fillStyle = '#22c55e';
+
+    if (e.kind === 'metroid') {
+      ctx.beginPath();
+      ctx.arc(e.x + 15, e.y + 14, 14, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = '#f43f5e';
+      ctx.fillRect(e.x + 7, e.y + 14, 5, 8);
+      ctx.fillRect(e.x + 18, e.y + 14, 5, 8);
+    } else {
+      ctx.fillRect(e.x, e.y, e.w, e.h);
+      ctx.fillStyle = '#090d16';
+      ctx.fillRect(e.x + (e.vx >= 0 ? e.w - 9 : 3), e.y + 6, 6, 5);
+    }
+  }
+
+  // Boss (Mother Brain Core)
+  if (boss) {
+    // Glass Tank
+    ctx.strokeStyle = '#fda4af';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(boss.x - 6, boss.y - 6, boss.w + 12, boss.h + 12);
+
+    ctx.fillStyle = boss.flash > 0 ? '#ffffff' : '#be123c';
+    ctx.fillRect(boss.x, boss.y, boss.w, boss.h);
+    // Cyclops Eye
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(boss.x + 12, boss.y + 26, 24, 16);
+    ctx.fillStyle = '#090d16';
+    ctx.fillRect(boss.x + 14, boss.y + 30, 8, 8);
+
+    // Boss HP Bar
+    const bw = 420;
+    const bx = (canvas.width - bw) / 2;
+    ctx.fillStyle = 'rgba(0,0,0,0.75)';
+    ctx.fillRect(bx - 4, 54, bw + 8, 18);
+    ctx.fillStyle = '#f43f5e';
+    ctx.fillRect(bx, 58, bw * Math.max(0, boss.hp / boss.maxHp), 10);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 12px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('MOTHER BRAIN CORE', canvas.width / 2, 48);
+  }
+
+  // Bounty Hunter Player
+  if (player.invuln % 6 < 3) {
+    if (player.morph) {
+      ctx.fillStyle = '#f97316';
+      ctx.beginPath();
+      ctx.arc(player.x + 11, player.y + 9, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(player.x + 11, player.y + 9, 4, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Power Suit
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(player.x + 2, player.y + 10, player.w - 4, player.h - 10);
+      // Helmet
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(player.x + 3, player.y, player.w - 6, 11);
+      // Visor
+      ctx.fillStyle = '#4ade80';
+      ctx.fillRect(player.facing === 1 ? player.x + 11 : player.x + 3, player.y + 3, 8, 4);
+      // Arm Cannon
+      ctx.fillStyle = '#22c55e';
+      if (player.aimUp) {
+        ctx.fillRect(player.x + 8, player.y - 8, 6, 12);
+      } else {
+        ctx.fillRect(player.facing === 1 ? player.x + 15 : player.x - 5, player.y + 12, 12, 7);
+      }
+    }
+  }
+
+  // Player Shots
+  for (const s of shots) {
+    ctx.fillStyle = s.isMissile ? '#f43f5e' : (s.wave ? '#c084fc' : '#facc15');
+    ctx.fillRect(s.x, s.y, s.w, s.h);
+  }
+
+  // Enemy Shots
+  for (const es of enemyShots) {
+    ctx.fillStyle = '#fb7185';
+    ctx.beginPath();
+    ctx.arc(es.x + es.w / 2, es.y + es.h / 2, es.w / 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Particles
+  for (const p of particles) {
+    ctx.globalAlpha = p.life / p.max;
+    ctx.fillStyle = p.col;
+    ctx.fillRect(p.x, p.y, p.sz, p.sz);
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+
+  drawHUD();
+
+  if (state.screen === 'TITLE') {
+    ctx.fillStyle = 'rgba(4, 6, 12, 0.88)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f97316';
+    ctx.font = 'bold 56px monospace';
+    ctx.fillText('ZEPHYR-9', canvas.width / 2, 220);
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '18px monospace';
+    ctx.fillText('12 INTERCONNECTED ROOMS • CHOZO UPGRADES • MOTHER BRAIN', canvas.width / 2, 268);
+    ctx.fillStyle = '#facc15';
+    ctx.font = 'bold 20px monospace';
+    ctx.fillText('PRESS [ENTER] OR [SPACE] TO BEGIN MISSION', canvas.width / 2, 345);
+  } else if (state.screen === 'GAMEOVER') {
+    ctx.fillStyle = 'rgba(20, 4, 8, 0.88)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f43f5e';
+    ctx.font = 'bold 48px monospace';
+    ctx.fillText('SUIT ENERGY DEPLETED', canvas.width / 2, 245);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '18px monospace';
+    ctx.fillText('PRESS [R] OR [SPACE] TO CONTINUE FROM SAVE STATION', canvas.width / 2, 305);
+  } else if (state.screen === 'VICTORY') {
+    ctx.fillStyle = 'rgba(4, 18, 24, 0.9)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#4ade80';
+    ctx.font = 'bold 48px monospace';
+    ctx.fillText('MISSION ACCOMPLISHED', canvas.width / 2, 230);
+    ctx.fillStyle = '#bae6fd';
+    ctx.font = '18px monospace';
+    const itemCount = Math.max(0, state.collected.size - 1);
+    ctx.fillText(`CHOZO ARTIFACTS RECOVERED: ${itemCount} / 8`, canvas.width / 2, 285);
+    ctx.fillStyle = '#facc15';
+    ctx.fillText('PRESS [R] TO START NEW MISSION', canvas.width / 2, 340);
+  }
+}
+
+function drawHUD() {
+  // Classic Metroid Top-Left Energy & Missile Counter
+  ctx.fillStyle = 'rgba(7, 11, 20, 0.85)';
+  ctx.fillRect(12, 10, 310, 56);
+  ctx.strokeStyle = '#334155';
+  ctx.strokeRect(12, 10, 310, 56);
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = 'bold 13px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(`ENERGY ${String(player.hp).padStart(3, '0')}/${player.maxHp}`, 22, 28);
+
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(148, 17, 162, 12);
+  ctx.fillStyle = player.hp > 30 ? '#38bdf8' : '#f43f5e';
+  ctx.fillRect(148, 17, 162 * (player.hp / player.maxHp), 12);
+
+  // Missiles & Suit Icons
+  ctx.fillStyle = player.hasMissiles ? '#f43f5e' : '#475569';
+  ctx.fillText(`MSL ${String(player.missiles).padStart(2, '0')}/${String(player.maxMissiles).padStart(2, '0')}`, 22, 52);
+
+  const tags = [
+    { lbl: 'MORPH', on: player.hasMorph, c: '#818cf8' },
+    { lbl: 'HI-JMP', on: player.hasHiJump, c: '#facc15' },
+    { lbl: 'WAVE', on: player.hasWave, c: '#c084fc' }
+  ];
+  tags.forEach((tg, i) => {
+    ctx.fillStyle = tg.on ? tg.c : '#1e293b';
+    ctx.fillRect(126 + i * 62, 39, 56, 17);
+    ctx.fillStyle = tg.on ? '#090d16' : '#475569';
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(tg.lbl, 154 + i * 62, 51);
+  });
+
+  // Classic 4x3 Grid Minimap (Top Right)
+  const mx = canvas.width - 122;
+  const my = 10;
+  ctx.fillStyle = 'rgba(7, 11, 20, 0.88)';
+  ctx.fillRect(mx - 6, my - 6, 114, 62);
+  ctx.strokeStyle = '#334155';
+  ctx.strokeRect(mx - 6, my - 6, 114, 62);
+
+  for (let ry = 0; ry < 3; ry++) {
+    for (let rx = 0; rx < 4; rx++) {
+      const k = `${rx},${ry}`;
+      const bx = mx + rx * 26;
+      const by = my + ry * 17;
+      if (rx === state.rx && ry === state.ry) ctx.fillStyle = '#facc15';
+      else if (state.visited.has(k)) ctx.fillStyle = k === '3,2' ? '#f43f5e' : '#0284c7';
+      else ctx.fillStyle = '#0f172a';
+      ctx.fillRect(bx, by, 22, 13);
+      ctx.strokeStyle = '#1e293b';
+      ctx.strokeRect(bx, by, 22, 13);
+    }
+  }
+
+  // Zone Name Banner
+  if (state.bannerTime > 0) {
+    ctx.globalAlpha = Math.min(1, state.bannerTime / 30);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.font = 'bold 18px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(state.banner, canvas.width / 2, 102);
+    ctx.globalAlpha = 1;
+  }
+
+  // Bottom Upgrade Toast
+  if (state.toastTime > 0) {
+    ctx.globalAlpha = Math.min(1, state.toastTime / 25);
+    ctx.fillStyle = 'rgba(7, 11, 20, 0.92)';
+    ctx.fillRect(canvas.width / 2 - 290, canvas.height - 52, 580, 32);
+    ctx.strokeStyle = '#facc15';
+    ctx.strokeRect(canvas.width / 2 - 290, canvas.height - 52, 580, 32);
+    ctx.fillStyle = '#facc15';
+    ctx.font = 'bold 12px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(state.toast, canvas.width / 2, canvas.height - 32);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
