@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ZEPHYR</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    }
+
+    body {
+      background-color: #000000;
+      color: #ffffff;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    /* Top Site Title */
+    #site-header {
+      position: fixed;
+      top: 22px;
+      left: 28px;
+      font-size: 1.5rem;
+      font-weight: 800;
+      letter-spacing: 4px;
+      color: #ffffff;
+      z-index: 10;
+    }
+
+    /* Top Admin Button */
+    #admin-btn {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      background: #111;
+      color: #888;
+      border: 1px solid #333;
+      padding: 8px 16px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.85rem;
+      transition: all 0.2s;
+      z-index: 10;
+    }
+
+    #admin-btn:hover {
+      color: #fff;
+      border-color: #666;
+    }
+
+    /* Main Showcase Container */
+    #showcase {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 40px;
+      width: 90%;
+      max-width: 900px;
+    }
+
+    .nav-btn {
+      background: #111;
+      color: #fff;
+      border: 1px solid #333;
+      width: 55px;
+      height: 55px;
+      border-radius: 50%;
+      font-size: 1.5rem;
+      cursor: pointer;
+      transition: all 0.2s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .nav-btn:hover:not(:disabled) {
+      background: #222;
+      border-color: #fff;
+      transform: scale(1.08);
+    }
+
+    .nav-btn:disabled {
+      opacity: 0.2;
+      cursor: not-allowed;
+    }
+
+    /* Game Card */
+    #game-display {
+      background: #0a0a0a;
+      border: 1px solid #222;
+      border-radius: 16px;
+      padding: 48px 36px;
+      width: 100%;
+      max-width: 540px;
+      text-align: center;
+      box-shadow: 0 0 40px rgba(255, 255, 255, 0.03);
+    }
+
+    #game-title {
+      font-size: 2.2rem;
+      margin-bottom: 12px;
+      letter-spacing: 0.5px;
+      word-break: break-word;
+    }
+
+    #file-meta {
+      color: #666;
+      font-size: 0.9rem;
+      margin-bottom: 32px;
+    }
+
+    /* Action Buttons */
+    .actions {
+      display: flex;
+      justify-content: center;
+      gap: 16px;
+    }
+
+    .action-btn {
+      padding: 12px 32px;
+      border-radius: 8px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+      transition: transform 0.15s, opacity 0.15s;
+    }
+
+    .action-btn:hover {
+      transform: translateY(-2px);
+      opacity: 0.9;
+    }
+
+    #download-btn {
+      background: #ffffff;
+      color: #000000;
+    }
+
+    #delete-btn {
+      background: #2a0a0a;
+      color: #ff5555;
+      border: 1px solid #551111;
+      display: none;
+    }
+
+    #counter {
+      margin-top: 24px;
+      color: #555;
+      font-size: 0.85rem;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Header & Admin Button -->
+  <div id="site-header">ZEPHYR</div>
+  <button id="admin-btn">Add Game (Admin)</button>
+  <input type="file" id="file-input" multiple style="display: none;" />
+
+  <!-- Main Carousel -->
+  <div id="showcase">
+    <button class="nav-btn" id="prev-btn" title="Previous Game">&#8592;</button>
+
+    <div id="game-display">
+      <h1 id="game-title">No Games Uploaded</h1>
+      <div id="file-meta">Click "Add Game (Admin)" to upload games.</div>
+      <div class="actions" id="action-bar" style="display: none;">
+        <button class="action-btn" id="download-btn">Download</button>
+        <button class="action-btn" id="delete-btn">Delete</button>
+      </div>
+      <div id="counter">0 / 0</div>
+    </div>
+
+    <button class="nav-btn" id="next-btn" title="Next Game">&#8594;</button>
+  </div>
+
+  <script>
+    const ADMIN_PW = "zephyrrelease21";
+    let isAdmin = false;
+    let games = [];
+    let currentIndex = 0;
+    let db;
+
+    const adminBtn = document.getElementById("admin-btn");
+    const fileInput = document.getElementById("file-input");
+    const prevBtn = document.getElementById("prev-btn");
+    const nextBtn = document.getElementById("next-btn");
+    const gameTitle = document.getElementById("game-title");
+    const fileMeta = document.getElementById("file-meta");
+    const actionBar = document.getElementById("action-bar");
+    const downloadBtn = document.getElementById("download-btn");
+    const deleteBtn = document.getElementById("delete-btn");
+    const counter = document.getElementById("counter");
+
+    // 1. Initialize IndexedDB
+    const request = indexedDB.open("ZephyrGameVault", 1);
+
+    request.onupgradeneeded = (e) => {
+      db = e.target.result;
+      if (!db.objectStoreNames.contains("games")) {
+        db.createObjectStore("games", { keyPath: "id", autoIncrement: true });
+      }
+    };
+
+    request.onsuccess = (e) => {
+      db = e.target.result;
+      loadGames();
+    };
+
+    // 2. Load saved games
+    function loadGames() {
+      const tx = db.transaction("games", "readonly");
+      const store = tx.objectStore("games");
+      const getAll = store.getAll();
+
+      getAll.onsuccess = () => {
+        games = getAll.result;
+        if (currentIndex >= games.length) {
+          currentIndex = Math.max(0, games.length - 1);
+        }
+        renderGame();
+      };
+    }
+
+    // 3. Admin Button Click -> Password Check -> Auto Prompt File Picker
+    adminBtn.addEventListener("click", () => {
+      if (!isAdmin) {
+        const entered = prompt("Enter Admin Password:");
+        if (entered === null) return;
+        if (entered !== ADMIN_PW) {
+          alert("Incorrect password.");
+          return;
+        }
+        isAdmin = true;
+        adminBtn.textContent = "+ Upload Games";
+        deleteBtn.style.display = "inline-block";
+      }
+      fileInput.click();
+    });
+
+    // 4. Auto-Upload immediately upon selecting files
+    fileInput.addEventListener("change", (e) => {
+      const files = Array.from(e.target.files);
+      if (!files.length) return;
+
+      const tx = db.transaction("games", "readwrite");
+      const store = tx.objectStore("games");
+
+      files.forEach((file) => {
+        const cleanTitle = file.name.replace(/\.[^/.]+$/, "");
+        store.add({
+          title: cleanTitle,
+          fileName: file.name,
+          type: file.type,
+          blob: file
+        });
+      });
+
+      tx.oncomplete = () => {
+        fileInput.value = "";
+        loadGames();
+        setTimeout(() => {
+          currentIndex = games.length - 1;
+          renderGame();
+        }, 50);
+      };
+    });
+
+    // 5. Render Current Game
+    function renderGame() {
+      if (games.length === 0) {
+        gameTitle.textContent = "No Games Uploaded";
+        fileMeta.textContent = 'Click "Add Game (Admin)" to upload games.';
+        actionBar.style.display = "none";
+        prevBtn.disabled = true;
+        nextBtn.disabled = true;
+        counter.textContent = "0 / 0";
+        return;
+      }
+
+      const game = games[currentIndex];
+      const fileURL = URL.createObjectURL(game.blob);
+      const sizeMB = (game.blob.size / (1024 * 1024)).toFixed(2);
+
+      gameTitle.textContent = game.title;
+      fileMeta.textContent = `${game.fileName} • ${sizeMB} MB`;
+      actionBar.style.display = "flex";
+      counter.textContent = `${currentIndex + 1} / ${games.length}`;
+
+      prevBtn.disabled = games.length <= 1;
+      nextBtn.disabled = games.length <= 1;
+
+      downloadBtn.onclick = () => {
+        const a = document.createElement("a");
+        a.href = fileURL;
+        a.download = game.fileName;
+        a.click();
+      };
+
+      deleteBtn.onclick = () => {
+        if (!confirm(`Delete "${game.title}"?`)) return;
+        const tx = db.transaction("games", "readwrite");
+        tx.objectStore("games").delete(game.id);
+        tx.oncomplete = () => loadGames();
+      };
+    }
+
+    // 6. Left / Right Carousel Navigation
+    prevBtn.addEventListener("click", () => {
+      if (games.length <= 1) return;
+      currentIndex = (currentIndex - 1 + games.length) % games.length;
+      renderGame();
+    });
+
+    nextBtn.addEventListener("click", () => {
+      if (games.length <= 1) return;
+      currentIndex = (currentIndex + 1) % games.length;
+      renderGame();
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowLeft") prevBtn.click();
+      if (e.key === "ArrowRight") nextBtn.click();
+    });
+  </script>
+</body>
+</html>
